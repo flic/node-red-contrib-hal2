@@ -153,8 +153,25 @@ module.exports = function(RED) {
         };
         const tickMs         = Math.max(5, num(config.tickInterval, 30)) * 1000;
         // 'change' (default) emits output 1 only when the binary result flips;
-        // 'evaluation' re-asserts the current state on every evaluation.
-        const emitOn         = config.emitOn === 'evaluation' ? 'evaluation' : 'change';
+        // 'evaluation' re-asserts the current state on every evaluation; 'true' emits only when
+        // it turns true. The last is for a pair of nodes that each say one half of a state — one
+        // what makes it true, the other what makes it false — where only the moment a node
+        // decides is news and its falling back again is not.
+        const emitOn         = ['evaluation', 'true'].indexOf(config.emitOn) >= 0 ? config.emitOn : 'change';
+        // What output 1 carries as payload: the result itself (default, also for a node saved
+        // before this existed), or a fixed value — so the node that recognises waking up can
+        // send false straight on, rather than a true that something downstream has to invert.
+        const outputType     = config.outputType || 'state';
+        const outputValue    = config.outputValue;
+        function outputPayload(result) {
+            switch (outputType) {
+                case 'state':  return result.binary;
+                case 'flow':   return node.context().flow.get(outputValue);
+                case 'global': return node.context().global.get(outputValue);
+                case 'env':    return process.env[outputValue];
+                default:       return RED.util.evaluateNodeProperty(outputValue, outputType);
+            }
+        }
 
         const est = createBayes(cfg);
 
@@ -219,7 +236,9 @@ module.exports = function(RED) {
         // the node evaluates; on 'change' each fires only when it has something new to say —
         // which for output 1 is the binary flipping, and for output 2 is the snapshot differing
         // from the one last sent. A sensor re-reporting the value it already had produces an
-        // identical snapshot, and sending it again is noise rather than information.
+        // identical snapshot, and sending it again is noise rather than information. On 'true'
+        // only output 1 narrows further; the snapshot follows 'change', since what a node
+        // waiting to turn true is doing is exactly what a snapshot is for.
         //
         // Decaying evidence does keep changing the snapshot, so it keeps emitting. That is not
         // an exception to the rule: the estimate really is moving.
@@ -231,8 +250,10 @@ module.exports = function(RED) {
             showStatus(result);
 
             const everyTime = (emitOn === 'evaluation');
-            const change = (result.changed || everyTime)
-                ? withTopic({ payload: result.binary, probability: Number(result.p.toFixed(4)),
+            const send1 = emitOn === 'true' ? (result.changed && result.binary)
+                                            : (result.changed || everyTime);
+            const change = send1
+                ? withTopic({ payload: outputPayload(result), probability: Number(result.p.toFixed(4)),
                               changed: result.changed })
                 : null;
 

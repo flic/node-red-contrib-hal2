@@ -30,15 +30,16 @@
                 <select id="node-input-emitOn" style="width:calc(100% - 160px)">
                     <option value="change">only on a change</option>
                     <option value="evaluation">on every evaluation</option>
+                    <option value="true">only when it turns true</option>
                 </select>
             </div>
-            <div class="form-tips">Both outputs answer to this. On <i>only on a change</i> each stays
-            quiet until it has something new to say: output 1 when the true/false result actually
-            flips, output 2 when the snapshot differs from the one it last sent — so a sensor
-            re-reporting the value it already had sends nothing. Decaying evidence does keep
-            changing the snapshot and keeps emitting, because the estimate really is moving.
-            Switch to <i>every evaluation</i> to have both re-asserted continuously;
-            <code>msg.changed</code> then tells you which output-1 messages were real transitions.</div>
+            <div class="form-row">
+                <label for="node-input-outputValue" style="width:130px;"><i class="fa fa-sign-out"></i> Output 1</label>
+                <input type="text" id="node-input-outputValue" style="width:calc(100% - 160px)">
+                <input type="hidden" id="node-input-outputType">
+            </div>
+            <div class="form-tips"><b>Emit</b> applies to both outputs. To split a state over two
+            nodes, set each to <i>only when it turns true</i> with its own <b>Output 1</b> value.</div>
 
             <div class="form-row" style="margin-top:14px;">
                 <label for="node-input-latch" style="width:auto"><i class="fa fa-lock"></i>
@@ -250,18 +251,33 @@
     <p>Set <b>Topic</b> to put a <code>msg.topic</code> on both outputs &mdash; output 1 gets it as
     written, output 2 gets it with <code>/snapshot</code> appended. Leave it blank and no topic is
     set at all.</p>
-    <p><b>1:</b> the binary result &mdash; <code>payload</code> true/false, <code>probability</code>,
-    <code>changed</code>. By default this only emits when the result actually flips, so a rule firing
-    again while the node is already on sends nothing; set <b>Emit</b> to <i>every evaluation</i>
-    to have the state re-asserted continuously instead. <b>2:</b> the snapshot,
-    <code>{ p, logOdds, share, binary, held, rules }</code>. Wire output 1 onward like any other
-    message to record the result on a Thing &mdash; the node has no side channel into the object
-    model.</p>
-    <p>On <i>only on a change</i> the snapshot is sent when it differs from the one last sent, so a
-    sensor re-reporting the value it already had produces nothing. Evidence that is decaying does
-    change it and does keep emitting, on every tick, because the estimate really is moving. Sending
-    the node any message it does not otherwise understand always answers with a snapshot, changed
-    or not &mdash; being asked is the point.</p>
+    <p><b>1:</b> the binary result &mdash; <code>payload</code>, <code>probability</code>,
+    <code>changed</code>. <b>Output 1</b> decides the payload: the result itself (<i>true/false</i>),
+    or a fixed value &mdash; string, number, boolean, JSON, or a flow/global/env variable read at the
+    moment of sending. <code>probability</code> and <code>changed</code> come along either way. Wire
+    output 1 onward like any other message to record the result on a Thing &mdash; the node has no
+    side channel into the object model. <b>2:</b> the snapshot,
+    <code>{ p, logOdds, share, binary, held, rules }</code>.</p>
+    <p><b>Emit</b> governs both outputs:</p>
+    <ul>
+        <li><i>only on a change</i> (default): output 1 when the result actually flips, so a rule
+        firing again while the node is already on sends nothing; output 2 when the snapshot
+        differs from the one last sent.</li>
+        <li><i>every evaluation</i>: both re-asserted on every evaluation; <code>msg.changed</code>
+        tells which output-1 messages were real transitions.</li>
+        <li><i>only when it turns true</i>: output 1 at the moment the node decides, nothing when it
+        falls back; output 2 as on a change. A node restored as already true after a restart sends
+        nothing, since nothing changed.</li>
+    </ul>
+    <p>A sensor re-reporting the value it already had therefore produces no snapshot. Evidence that
+    is decaying does change it and does keep emitting, on every tick, because the estimate really
+    is moving. Sending the node any message it does not otherwise understand always answers with a
+    snapshot, changed or not &mdash; being asked is the point.</p>
+    <p><i>Only when it turns true</i> is for splitting a state that one node finds hard to describe in both directions
+    &mdash; night, say &mdash; over two nodes: one holding the rules that make it true, with
+    <b>Output 1</b> set to <code>true</code>, the other the rules that make it false, with
+    <b>Output 1</b> set to <code>false</code>. Wire both to the same place. Each stays readable, and
+    neither has to undo the other's evidence.</p>
     <p><b>rules</b> lists <i>every</i> rule on every snapshot, not only the ones firing &mdash; while
     tuning, the question is usually why a rule is <em>not</em> contributing. Each entry carries a
     <code>label</code> read off its own steps, the <code>value</code> its source holds right now, its
@@ -331,7 +347,9 @@
                 rules:          { value: [] },
                 latch:          { value: false },
                 maxHold:        { value: "" },
-                emitOn:         { value: "change" }
+                emitOn:         { value: "change" },
+                outputType:     { value: "state" },
+                outputValue:    { value: "" }
             },
             inputs: 1,
             outputs: 2,
@@ -342,6 +360,16 @@
 
             oneditprepare: function() {
                 var node = this;
+                // The result itself, or a fixed value — the same choice hal2Event offers. Absent on
+                // a node saved before the field existed, which is the result, as it always was.
+                $('#node-input-outputValue').typedInput({
+                    default: 'state',
+                    typeField: $('#node-input-outputType'),
+                    types: [{ value: 'state', label: 'true/false', hasValue: false },
+                            'str', 'num', 'bool', 'json', 'flow', 'global', 'env']
+                });
+                $('#node-input-outputValue').typedInput('type', this.outputType || 'state');
+                $('#node-input-outputValue').typedInput('value', this.outputValue === undefined ? '' : this.outputValue);
                 var thingsList = halGetThings(RED, 'status');
                 var groupsList = halGetGroups(RED, $("#node-input-eventHandler").val(), 'value');
 
