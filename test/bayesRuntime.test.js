@@ -19,6 +19,11 @@ function makeBayes(config) {
     const sent = [];
     const thing = { name: 'Sensor', state: { i1: false },
                     thingType: { items: [{ id: 'i1', name: 'Motion' }] } };
+    // A second thing for the requirement tests: a phone that is charging until told otherwise.
+    const phone = { name: 'Phone', state: { c1: true },
+                    thingType: { items: [{ id: 'c1', name: 'Charging' }] } };
+    const warnings = [];
+    let status = null;
     const listeners = [];
     const eventHandler = {
         contextStore: 'memory',
@@ -34,11 +39,11 @@ function makeBayes(config) {
                 node.id = 'b1';
                 node.context = () => nodeContext;
                 node.on = (ev, fn) => { handlers[ev] = fn; };
-                node.status = () => {};
-                node.warn = () => {}; node.error = () => {};
+                node.status = st => { status = st; };
+                node.warn = w => { warnings.push(w); }; node.error = () => {};
                 node.send = m => { sent.push(m); };
             },
-            getNode: id => (id === 't1' ? thing : eventHandler),
+            getNode: id => (id === 't1' ? thing : id === 'ph' ? phone : eventHandler),
             registerType: (name, fn) => { registered = fn; }
         },
         events: { on: () => {}, removeListener: () => {} },
@@ -67,10 +72,16 @@ function makeBayes(config) {
         thing.state.i1 = state;
         listeners.forEach(fn => fn('tt1', 't1', 'i1', { state, laststate }));
     };
+    const charging = state => {
+        const laststate = phone.state.c1;
+        phone.state.c1 = state;
+        listeners.forEach(fn => fn('tt2', 'ph', 'c1', { state, laststate }));
+    };
     const input = msg => handlers.input(msg, m => sent.push(m), () => {});
     const fall  = () => { report(false); input({ topic: 'reset' }); };
     const out1 = () => sent.map(m => m[0]).filter(Boolean);
-    return { report, fall, out1, close: () => handlers.close() };
+    return { report, fall, charging, out1, warnings, status: () => status,
+             close: () => handlers.close() };
 }
 
 describe('core/bayes.js — output 1', function () {
@@ -114,5 +125,37 @@ describe('core/bayes.js — output 1', function () {
         b.report(true);
         b.close();
         assert.strictEqual(b.out1()[0].payload, true);
+    });
+});
+
+describe('core/bayes.js — a requirement', function () {
+    // The motion rule from makeBayes, plus a requirement that the phone is not charging.
+    const withRequirement = (pattern, extra) => makeBayes(Object.assign({
+        rules: [
+            { id: 'req', kind: 'required',
+              steps: [{ src: 'thing', thing: 'ph', item: 'c1', operator: 'false', pattern: pattern || 'is' }] },
+            { id: 'r1', strength: 'certain', direction: 'true',
+              steps: [{ src: 'thing', thing: 't1', item: 'i1', operator: 'true', pattern: 'is' }] }
+        ]
+    }, extra));
+
+    it('holds output 1 back while blocked and sends when the requirement is met', function () {
+        const b = withRequirement('is', { emitOn: 'true', outputType: 'bool', outputValue: 'false' });
+        b.report(true);                          // up and about, phone still charging
+        assert.deepStrictEqual(b.out1(), [], 'nothing while blocked');
+        assert.match(b.status().text, /blocked/);
+        assert.strictEqual(b.status().fill, 'yellow');
+        b.charging(false);                       // the phone leaves the charger
+        b.close();
+        assert.deepStrictEqual(b.out1().map(m => m.payload), [false], 'day, at that moment');
+    });
+
+    it('reads an event pattern in a requirement as a condition, and says so', function () {
+        const b = withRequirement('becomes');
+        b.report(true);
+        b.charging(false);
+        b.close();
+        assert.ok(b.warnings.some(w => /requirement is a set of conditions/.test(w)));
+        assert.deepStrictEqual(b.out1().map(m => m.payload), [true]);
     });
 });

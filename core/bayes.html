@@ -217,6 +217,20 @@
     <b>not independent evidence</b>: naive Bayes over-counts them and pins the estimate at the
     clamp, so aggregate them (min or mean) into a <code>global</code> in a flow and use one rule.</p>
 
+    <h3>Requirements</h3>
+    <p>A rule set to <b>requirement</b> instead of <b>evidence</b> is not weighed at all. It is a
+    condition the output needs: while any requirement does not hold, the output is false whatever
+    the evidence says, and the status shows <i>blocked</i>. Every requirement must hold, and one
+    whose source cannot be read counts as not holding.</p>
+    <p>Evidence keeps counting while the node is blocked. When the last requirement is met, the
+    output turns true at once if the evidence is already enough &mdash; what happened before the
+    requirement was met is not lost. When a requirement stops holding, a true output turns false,
+    the latch notwithstanding.</p>
+    <p>Use one for what must be so rather than what makes it likely: for it to be day, no phone may
+    still be charging. As evidence, a strong enough push could outweigh it; as a requirement, nothing
+    can. A requirement's steps are conditions &mdash; <i>is</i>, or <i>held for</i>; any event step is
+    read as a plain condition.</p>
+
     <h3>Fading and the latch</h3>
     <p>Momentary pushes fade &mdash; <b>quick</b> (5 min half-life), <b>normal</b> (20 min),
     <b>slow</b> (1 h), <b>never</b> (the push stands until something contradicts it), or
@@ -257,7 +271,8 @@
     moment of sending. <code>probability</code> and <code>changed</code> come along either way. Wire
     output 1 onward like any other message to record the result on a Thing &mdash; the node has no
     side channel into the object model. <b>2:</b> the snapshot,
-    <code>{ p, logOdds, share, binary, held, rules }</code>.</p>
+    <code>{ p, logOdds, share, binary, held, blocked, rules }</code>; <code>blocked</code> is true
+    while a requirement is not met.</p>
     <p><b>Emit</b> governs both outputs:</p>
     <ul>
         <li><i>only on a change</i> (default): output 1 when the result actually flips, so a rule
@@ -299,6 +314,9 @@
         <li><b>injected</b> &mdash; ad-hoc evidence from <code>msg.topic = "evidence"</code></li>
         <li><b>never-fires</b> &mdash; the rule opens with a condition but waits for an event later,
             so nothing can start it</li>
+        <li><b>required-met</b> / <b>required-unmet</b> / <b>required-unread</b> &mdash; a
+            requirement, and whether it holds; <i>unread</i> means its source had nothing to read,
+            which counts as not holding</li>
     </ul>
 
     <h3>Notes</h3>
@@ -796,6 +814,7 @@
                     var rule = {
                         id: container.find('.br-id').val(),
                         steps: [],
+                        kind: container.find('.br-kind option:selected').val() === 'required' ? 'required' : 'evidence',
                         direction: container.find('.br-direction option:selected').val(),
                         strength: container.find('.br-strength option:selected').val(),
                         fade: container.find('.br-fade option:selected').val(),
@@ -879,6 +898,10 @@
                 function ruleSummary(rule, share, scaled) {
                     if (!rule.steps.length || !stepValid(rule.steps[0])) {
                         return { text: '(incomplete rule)', share: '' };
+                    }
+                    if (rule.kind === 'required') {
+                        return { text: blabel.describeRule(rule, rule.steps.map(stepNamesEditor)),
+                                 share: '→  required for it to be true' };
                     }
                     var weight = (scaled ? 'scaled' : (rule.strength || 'moderate'));
                     var pctTxt = isFinite(share) ? '  ·  ' + pct(Math.abs(share)) + ' %' : '';
@@ -996,11 +1019,33 @@
                     // Only a rule that mixes a leading condition with a later event is dead:
                     // nothing completes the first step. All conditions is an AND, and an event
                     // first is an ordinary sequence.
-                    var deadTrigger = rule.steps.length > 1 && !isContinuous(rule) &&
+                    var required = rule.kind === 'required';
+                    var deadTrigger = !required && rule.steps.length > 1 && !isContinuous(rule) &&
                         isCondition(rule.steps[0]);
-                    container.find('.br-warning')
-                        .text(deadTrigger ? 'This rule starts with a condition but waits for an event later, so nothing can trigger it — make the first step "on change" or "on a full cycle", or make every step a condition.' : '')
-                        .toggle(deadTrigger);
+                    // A requirement holds or it does not; the runtime reads any event pattern in
+                    // it as a plain condition, and says so, but better to say it here first.
+                    var eventInReq = required && rule.steps.some(function(st) {
+                        return st.pattern !== 'is' && st.pattern !== 'held';
+                    });
+                    var warning = deadTrigger
+                        ? 'This rule starts with a condition but waits for an event later, so nothing can trigger it — make the first step "on change" or "on a full cycle", or make every step a condition.'
+                        : (eventInReq ? 'A requirement is a set of conditions — event steps in it are read as plain conditions.' : '');
+                    container.find('.br-warning').text(warning).toggle(!!warning);
+
+                    // A requirement carries no weight, so everything about weight and fading goes.
+                    container.find('.br-direction, .br-strength, .br-makes-it').toggle(!required);
+                    container.find('.br-required-caption').toggle(required);
+                    container.find('.br-bar-row, .br-decay-row').toggle(!required);
+                    if (required) {
+                        container.find('.br-scale-span, .br-fade-span').hide();
+                        container.find('.br-lr').prop('disabled', true);
+                        var reqSum = ruleSummary(rule, 0, false);
+                        container.find('.br-summary').text(reqSum.text);
+                        container.find('.br-summary-share').text(reqSum.share);
+                        refreshSummary();
+                        return;
+                    }
+                    container.find('.br-lr').prop('disabled', false);
 
                     var scaled = (rule.strength === 'scaled' && rule.steps.length === 1);
                     var lr = effectiveLr(rule);
@@ -1071,9 +1116,11 @@
                 function refreshSummary() {
                     var p = params();
                     var totalPos = 0, anyAlone = false, anyScaled = false, momentaryTerms = [];
+                    var requirements = 0;
                     $("#node-input-rule-container").children().each(function() {
                         var rule = harvestRule($(this));
                         if (!rule.steps.length || !stepValid(rule.steps[0])) { return; }
+                        if (rule.kind === 'required') { requirements++; return; }
                         var scaledRule = (rule.strength === 'scaled' && rule.steps.length === 1);
                         var lr = effectiveLr(rule);
                         var share = scaledRule ? maxScaleShare(rule)
@@ -1118,6 +1165,11 @@
                                 ? 'If all evidence stops, the output turns off immediately.'
                                 : 'If all evidence stops now, the output turns off after ' + fmtDuration(ms) + '.'));
                     }
+                    if (requirements) {
+                        lines.push('<b>' + (requirements === 1 ? 'A requirement' : requirements + ' requirements') +
+                            '</b> — the output can only be true while ' + (requirements === 1 ? 'it holds' : 'all of them hold') +
+                            '. Evidence still counts meanwhile.');
+                    }
                     $("#hal2bayes-summary").html(lines.join('<br>'));
                 }
 
@@ -1129,8 +1181,8 @@
                         var rule = (opt && (opt.id || (opt.steps && opt.steps.length))) ? opt : {
                             steps: [{ thing: '', item: '', operator: 'true', value: '', valueType: 'str',
                                       pattern: 'is', cycleMax: 180, window: 120 }],
-                            direction: 'true', strength: 'moderate', fade: 'normal', repeat: 'refresh',
-                            lr: '', halfLife: ''
+                            kind: 'evidence', direction: 'true', strength: 'moderate', fade: 'normal',
+                            repeat: 'refresh', lr: '', halfLife: ''
                         };
                         if (!rule.id) { rule.id = halCreateId(); }
                         // editableList hands us a <div> inside its <li>, so .data() here is
@@ -1180,7 +1232,13 @@
                         var outRow = $('<div/>', { style: "margin-top:8px;" }).appendTo(body);
                         $('<span/>', { style: "display:inline-block; width:50px; color:#888; text-align:right; padding-right:8px; box-sizing:border-box;" })
                             .appendTo(outRow).text('→');
-                        $('<span/>', { style: "margin-right:6px;" }).appendTo(outRow).text('makes it');
+                        // Evidence weighs in; a requirement gates the output and weighs nothing.
+                        var kindSel = $('<select/>', { class: "br-kind", style: "width:110px; margin-right:6px;" }).appendTo(outRow);
+                        kindSel.append($("<option></option>").val('evidence').text('evidence'));
+                        kindSel.append($("<option></option>").val('required').text('requirement'));
+                        $('<span/>', { class: "br-makes-it", style: "margin-right:6px;" }).appendTo(outRow).text('makes it');
+                        $('<span/>', { class: "br-required-caption", style: "color:#555;" }).appendTo(outRow)
+                            .text('must hold for it to be true').hide();
                         var dirSel = $('<select/>', { class: "br-direction", style: "width:70px;" }).appendTo(outRow);
                         dirSel.append($("<option></option>").val('true').text('true'));
                         dirSel.append($("<option></option>").val('false').text('false'));
@@ -1253,14 +1311,14 @@
                         $('<input/>', { class: "br-lr", type: "number", min: "0.001", step: "any", placeholder: "auto", style: "width:80px; margin-left:4px;" })
                             .appendTo(advRow).val(rule.lr);
 
-                        var barRow = $('<div/>', { style: "margin-top:6px;" }).appendTo(body);
+                        var barRow = $('<div/>', { class: "br-bar-row", style: "margin-top:6px;" }).appendTo(body);
                         $('<span/>', { style: "display:inline-block; width:50px;" }).appendTo(barRow);
                         var barOuter = $('<span/>', { class: "br-bar-outer",
                             style: "display:inline-block; width:120px; height:10px; border:1px solid #bbb; border-radius:3px; vertical-align:middle; overflow:hidden;" }).appendTo(barRow);
                         $('<span/>', { class: "br-bar-inner", style: "display:block; height:100%;" }).appendTo(barOuter);
                         $('<span/>', { class: "br-share-caption", style: "margin-left:8px; color:#555;" }).appendTo(barRow);
 
-                        var decayRow = $('<div/>', { style: "margin-top:2px;" }).appendTo(body);
+                        var decayRow = $('<div/>', { class: "br-decay-row", style: "margin-top:2px;" }).appendTo(body);
                         $('<span/>', { style: "display:inline-block; width:50px;" }).appendTo(decayRow);
                         $('<span/>', { class: "br-decay-caption", style: "color:#999; font-size:0.9em;" }).appendTo(decayRow);
 
@@ -1268,6 +1326,7 @@
                         $('<span/>', { style: "display:inline-block; width:50px;" }).appendTo(warnRow);
                         $('<span/>', { class: "br-warning", style: "color:#a60; font-size:0.9em;" }).appendTo(warnRow).hide();
 
+                        kindSel.val(rule.kind === 'required' ? 'required' : 'evidence');
                         dirSel.val(rule.direction || 'true');
                         strSel.val(rule.strength || 'moderate');
                         // A stored half-life means the rule was authored with a custom fade.

@@ -30,6 +30,8 @@ module.exports = function(RED) {
             latch:      config.latch === true,
             maxHoldMs:  num(config.maxHold, 0) * 3600e3,   // hours; 0/blank = never
             rules: (config.rules || []).map((r, idx) => {
+                // A requirement gates the output instead of weighing in (see lib/bayes.js).
+                const required = r.kind === 'required';
                 // Effective LR: advanced raw override, else the strength word; the
                 // direction folds in as the reciprocal.
                 let lr = num(r.lr, 0) > 0 ? num(r.lr, 0) : scale.strengthLr(r.strength);
@@ -39,7 +41,7 @@ module.exports = function(RED) {
                 // single-step rules; the sign lives in the shares, so `direction` is not
                 // applied. Shares are entered as percentages.
                 let scaleSpec = null;
-                if (r.strength === 'scaled' && r.scale) {
+                if (!required && r.strength === 'scaled' && r.scale) {
                     if ((r.steps || []).length !== 1) {
                         node.warn('A scaled weight needs a single-step rule — using a fixed strength instead');
                     } else {
@@ -71,6 +73,12 @@ module.exports = function(RED) {
                     // Waiting for the clock to cross into a window is never useful, so a time
                     // step is always a plain condition wherever it sits.
                     if (src === 'time') { pattern = 'is'; }
+                    // A requirement holds or it does not; an edge has no meaning there. 'held'
+                    // stays, since "true for ten minutes" is still a condition.
+                    if (required && pattern !== 'is' && pattern !== 'held') {
+                        node.warn('A requirement is a set of conditions — treating "' + pattern + '" as "is"');
+                        pattern = 'is';
+                    }
                     // The comparison source is itself a step, so resolveState serves it
                     // unchanged — a step can be compared against a thing, a group, or a
                     // flow/global variable without the estimator learning anything new.
@@ -103,8 +111,9 @@ module.exports = function(RED) {
                 // Refresh unless the rule claims its firings are independent. A saved rule
                 // with no setting gets refresh, which is the reading that is right more often.
                 return { id: r.id || ('rule' + idx), lr, halfLifeMs, steps,
+                         kind: required ? 'required' : 'evidence',
                          repeat: r.repeat === 'stack' ? 'stack' : 'refresh',
-                         scale: scaleSpec && steps.length === 1 ? scaleSpec : null };
+                         scale: !required && scaleSpec && steps.length === 1 ? scaleSpec : null };
             }).filter(r => r.steps.length > 0)
         };
 
@@ -215,11 +224,15 @@ module.exports = function(RED) {
         // far the evidence has carried this node from its prior towards the on-threshold, where
         // 100% is the threshold itself — so it says at a glance whether a node is nearly there
         // or nowhere near, which the probability alone does not against an arbitrary threshold.
+        // A blocked node is off because a requirement is not met, not because the evidence is
+        // lacking — the share says how ready it is the moment the requirement is.
         function showStatus(result) {
             node.status({
-                fill: result.binary ? 'green' : 'grey', shape: result.held ? 'ring' : 'dot',
+                fill: result.binary ? 'green' : (result.blocked ? 'yellow' : 'grey'),
+                shape: (result.held || result.blocked) ? 'ring' : 'dot',
                 text: (result.binary ? 'on' : 'off') + ' ' + Math.round(result.share) + '%' +
-                      ' (' + result.p.toFixed(2) + ')' + (result.held ? ' held' : '')
+                      ' (' + result.p.toFixed(2) + ')' + (result.held ? ' held' : '') +
+                      (result.blocked ? ' blocked' : '')
             });
         }
 
@@ -227,7 +240,7 @@ module.exports = function(RED) {
             return {
                 p: Number(result.p.toFixed(4)), logOdds: Number(result.logOdds.toFixed(4)),
                 share: result.share, binary: result.binary, held: result.held,
-                rules: result.rules
+                blocked: result.blocked, rules: result.rules
             };
         }
 

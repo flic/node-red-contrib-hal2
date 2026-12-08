@@ -1339,3 +1339,113 @@ describe('comparing one source against another', function() {
         assert.strictEqual(active(b.evaluate(stateOf({ a: 15 }), MIN)).length, 0);
     });
 });
+
+// A requirement is not evidence: it adds nothing to the estimate, and while it does not hold the
+// output is false whatever the evidence says. The night case is the model — no phone may be
+// charging for it to be day, and activity seen while one still is must count the moment it stops.
+describe('requirements', function() {
+    const requirement = (id, stepOverrides) =>
+        ({ id, kind: 'required', lr: 3, halfLifeMs: null, steps: [step('is', stepOverrides)] });
+    // Charging is the requirement's thing; 'up' is a lone certain condition standing in for
+    // evidence strong enough on its own.
+    function night() {
+        const b = createBayes(cfgOf({ rules: [
+            requirement('noCharging', { thing: 'charging', operator: 'false' }),
+            contRule('up', 400, { thing: 'up' })
+        ] }));
+        const state = { charging: true, up: true };
+        return { b, state, resolve: s => state[s.thing] };
+    }
+
+    it('holds the output false while it is not met, however strong the evidence', function() {
+        const { b, resolve } = night();
+        const r = b.evaluate(resolve, 0);
+        assert.ok(r.p > 0.99, 'the evidence is all there');
+        assert.strictEqual(r.binary, false);
+        assert.strictEqual(r.blocked, true);
+        assert.strictEqual(byId(r, 'noCharging').status, 'required-unmet');
+    });
+
+    it('turns true the moment it is met if the evidence is already there', function() {
+        const { b, state, resolve } = night();
+        b.evaluate(resolve, 0);
+        state.charging = false;
+        const r = b.evaluate(resolve, MIN);
+        assert.strictEqual(r.binary, true);
+        assert.strictEqual(r.changed, true);
+        assert.strictEqual(r.blocked, false);
+        assert.strictEqual(byId(r, 'noCharging').status, 'required-met');
+    });
+
+    it('adds nothing to the estimate', function() {
+        const withReq = night();
+        withReq.state.charging = false;
+        const plain = createBayes(cfgOf({ rules: [contRule('up', 400, { thing: 'up' })] }));
+        assert.strictEqual(withReq.b.evaluate(withReq.resolve, 0).logOdds,
+                           plain.evaluate(withReq.resolve, 0).logOdds);
+        assert.strictEqual(byId(withReq.b.evaluate(withReq.resolve, 0), 'noCharging').share, 0);
+    });
+
+    it('keeps the evidence gathered while blocked, so it counts once the requirement is met', function() {
+        // Today's morning: someone was up and about while the last phone was still charging.
+        const b = createBayes(cfgOf({ rules: [
+            requirement('noCharging', { thing: 'charging', operator: 'false' }),
+            arrivalRule('arr', 400)
+        ] }));
+        const state = { charging: true };
+        const resolve = s => state[s.thing];
+        b.handleEvent(hit('arr', 0), true, 0);
+        b.handleEvent(hit('arr', 0), false, MIN);
+        b.handleEvent(hit('arr', 1), true, 2 * MIN);
+        assert.strictEqual(b.evaluate(resolve, 2 * MIN).binary, false, 'blocked while charging');
+        state.charging = false;
+        assert.strictEqual(b.evaluate(resolve, 5 * MIN).binary, true, 'true as the phone leaves');
+    });
+
+    it('turns a true output off when it stops holding, latch or not', function() {
+        const b = createBayes(cfgOf({ latch: true, rules: [
+            requirement('noCharging', { thing: 'charging', operator: 'false' }),
+            contRule('up', 400, { thing: 'up' })
+        ] }));
+        const state = { charging: false, up: true };
+        const resolve = s => state[s.thing];
+        assert.strictEqual(b.evaluate(resolve, 0).binary, true);
+        state.charging = true;
+        const r = b.evaluate(resolve, MIN);
+        assert.strictEqual(r.binary, false);
+        assert.strictEqual(r.changed, true);
+        assert.strictEqual(r.held, false, 'the latch does not keep it on against a requirement');
+    });
+
+    it('is not met when its source cannot be read', function() {
+        const { b, state, resolve } = night();
+        delete state.charging;
+        const r = b.evaluate(resolve, 0);
+        assert.strictEqual(r.binary, false);
+        assert.strictEqual(byId(r, 'noCharging').status, 'required-unread');
+    });
+
+    it('never fires as an event, whatever pattern it was given', function() {
+        const b = createBayes(cfgOf({ rules: [
+            { id: 'req', kind: 'required', lr: 400, halfLifeMs: null,
+              steps: [step('becomes', { thing: 'charging', operator: 'false' })] }
+        ] }));
+        b.handleEvent(hit('req', 0), false, 0);
+        b.handleEvent(hit('req', 0), true, MIN);
+        const r = b.evaluate(() => false, 2 * MIN);
+        assert.strictEqual(fading(r).length, 0, 'no term was added');
+        assert.ok(Math.abs(r.p - 0.2) < 1e-12);
+    });
+
+    it('needs every requirement met', function() {
+        const b = createBayes(cfgOf({ rules: [
+            requirement('a', { thing: 'a' }), requirement('b', { thing: 'b' }),
+            contRule('up', 400, { thing: 'up' })
+        ] }));
+        const state = { a: true, b: false, up: true };
+        const resolve = s => state[s.thing];
+        assert.strictEqual(b.evaluate(resolve, 0).binary, false);
+        state.b = true;
+        assert.strictEqual(b.evaluate(resolve, MIN).binary, true);
+    });
+});
