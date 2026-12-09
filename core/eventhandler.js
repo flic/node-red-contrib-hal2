@@ -1936,8 +1936,19 @@ module.exports = function(RED) {
         // What this endpoint offers, in the shape tools/list uses: the built-in catalogue plus
         // everything flow-defined tools added. The gate allows everything because the flow path
         // does — listing less than hal2Api can call would be a lie.
-        node.listTools = function () {
-            return MCP_TOOLS.concat(visibleTools(node.mcpRegisteredTools, { allows: () => true }));
+        // opts.meta is for a flow-side consumer choosing tools (an agent's MCP Client in
+        // node-red-contrib-agents): each tool says whether it only reads, and built-in tools this
+        // location has nothing for are left out, as tools/list does — offered, they would only
+        // answer not_configured.
+        node.listTools = function (opts) {
+            if (!(opts && opts.meta)) {
+                return MCP_TOOLS.concat(visibleTools(node.mcpRegisteredTools, { allows: () => true }));
+            }
+            const builtin = MCP_TOOLS.filter(t => !getNotConfiguredError(t.name))
+                .map(t => Object.assign({}, t, { readOnly: toolClass(t.name) === 'read' }));
+            const flowTools = visibleTools(node.mcpRegisteredTools, { allows: () => true })
+                .map(t => Object.assign({}, t, { readOnly: node.mcpRegisteredTools[t.name].access === 'read' }));
+            return builtin.concat(flowTools);
         };
 
         node.callTool = async function (toolName, args, claims, opts) {
