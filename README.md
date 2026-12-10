@@ -233,6 +233,8 @@ On the Event handler's *MCP* tab, one **Access claim** (default `sub`, the user'
 
 The read list is the floor: a caller who fails it reaches nothing at all. Writes are checked **on top of** it, so `Read tools = family`, `Write tools = ops` gives the whole household visibility while only ops can switch anything. A tool that is in neither set — a future addition, or the undocumented `control_light` alias of `set_light` — is treated as a **write**, so an unclassified tool fails closed rather than slipping through.
 
+`tools/list` says the same thing to the client: each tool carries MCP's `annotations: { readOnlyHint }`, true for the read tools and false for the write tools, and a flow-defined tool (MCP In) is read-only only when its access is *read*. A client such as an agent can then ask a person before a call that changes something.
+
 With the default claim `sub` a list names users by their id at the identity provider. Set the claim to `groups` (or any claim the token carries) to name groups instead.
 
 ### The client axis: required scopes

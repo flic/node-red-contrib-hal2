@@ -1940,15 +1940,16 @@ module.exports = function(RED) {
         // node-red-contrib-agents): each tool says whether it only reads, and built-in tools this
         // location has nothing for are left out, as tools/list does — offered, they would only
         // answer not_configured.
+        // A flow-defined tool's readOnlyHint follows its gate: only "read" counts as reading.
+        const annotated = t => Object.assign({}, t, { annotations: { readOnlyHint: node.mcpRegisteredTools[t.name].access === 'read' } });
         node.listTools = function (opts) {
+            const flowTools = visibleTools(node.mcpRegisteredTools, { allows: () => true }).map(annotated);
             if (!(opts && opts.meta)) {
-                return MCP_TOOLS.concat(visibleTools(node.mcpRegisteredTools, { allows: () => true }));
+                return MCP_TOOLS.concat(flowTools);
             }
             const builtin = MCP_TOOLS.filter(t => !getNotConfiguredError(t.name))
                 .map(t => Object.assign({}, t, { readOnly: toolClass(t.name) === 'read' }));
-            const flowTools = visibleTools(node.mcpRegisteredTools, { allows: () => true })
-                .map(t => Object.assign({}, t, { readOnly: node.mcpRegisteredTools[t.name].access === 'read' }));
-            return builtin.concat(flowTools);
+            return builtin.concat(flowTools.map(t => Object.assign({}, t, { readOnly: t.annotations.readOnlyHint })));
         };
 
         node.callTool = async function (toolName, args, claims, opts) {
@@ -2112,7 +2113,8 @@ module.exports = function(RED) {
                         const inputSchema = (s && s.type === 'object')
                             ? s
                             : { type: 'object', properties: s || {} };
-                        tools.push({ name, description: t.description, inputSchema });
+                        tools.push({ name, description: t.description, inputSchema,
+                            annotations: { readOnlyHint: t.access === 'read' } });
                     }
                     return respond({ tools });
                 }

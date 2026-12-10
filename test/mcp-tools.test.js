@@ -14,6 +14,13 @@ describe('core/mcp-tools catalog', function () {
         }
     });
 
+    it('says in readOnlyHint what the gates say: only the read tools only read', function () {
+        for (const t of MCP_TOOLS) {
+            assert.deepStrictEqual(t.annotations, { readOnlyHint: toolClass(t.name) === 'read' }, t.name);
+        }
+        assert.ok(MCP_TOOLS.some(t => t.annotations.readOnlyHint) && MCP_TOOLS.some(t => !t.annotations.readOnlyHint));
+    });
+
     it('has no duplicate tool names', function () {
         const names = MCP_TOOLS.map(t => t.name);
         assert.strictEqual(names.length, new Set(names).size, 'duplicate tool name');

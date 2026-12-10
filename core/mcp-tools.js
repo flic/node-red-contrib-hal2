@@ -607,6 +607,10 @@ function toolClass(name) {
     return MCP_READ_TOOL_NAMES.has(name) ? 'read' : 'write';
 }
 
+// MCP's readOnlyHint, from the same classification the gates use, so a client over HTTP — an agent
+// choosing which calls need a person's approval — knows which tools only read.
+for (const t of MCP_TOOLS) t.annotations = { readOnlyHint: toolClass(t.name) === 'read' };
+
 module.exports = {
     MCP_TOOLS,
     MCP_READ_TOOL_NAMES,
