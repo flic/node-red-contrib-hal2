@@ -14,9 +14,9 @@ describe('core/mcp-tools catalog', function () {
         }
     });
 
-    it('says in readOnlyHint what the gates say: only the read tools only read', function () {
+    it('says in readOnlyHint what the gates say, and openWorldHint false: a closed system', function () {
         for (const t of MCP_TOOLS) {
-            assert.deepStrictEqual(t.annotations, { readOnlyHint: toolClass(t.name) === 'read' }, t.name);
+            assert.deepStrictEqual(t.annotations, { readOnlyHint: toolClass(t.name) === 'read', openWorldHint: false }, t.name);
         }
         assert.ok(MCP_TOOLS.some(t => t.annotations.readOnlyHint) && MCP_TOOLS.some(t => !t.annotations.readOnlyHint));
     });

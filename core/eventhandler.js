@@ -1948,7 +1948,7 @@ module.exports = function(RED) {
                 return MCP_TOOLS.concat(flowTools);
             }
             const builtin = MCP_TOOLS.filter(t => !getNotConfiguredError(t.name))
-                .map(t => Object.assign({}, t, { readOnly: toolClass(t.name) === 'read' }));
+                .map(t => Object.assign({}, t, { readOnly: toolClass(t.name) === 'read', openWorld: false }));
             return builtin.concat(flowTools.map(t => Object.assign({}, t, { readOnly: t.annotations.readOnlyHint })));
         };
 
