@@ -72,16 +72,20 @@ const MCP_TOOLS = [
     },
     {
         name        : 'control_device',
-        description : 'Send a value to one item of a device. The fallback for what no other tool covers: prefer set_light, control_cover, control_fan, control_climate, activate_scene or control_group, which need no ids. ' +
-                      'Use id and item_id from get_state or get_all_states; the item is the control within the device (e.g. "On"), not the device\'s name. ' +
-                      'If item_id is wrong or read-only the error lists available_items.',
+        description : 'Turn a device on or off, or set one value on it: what is not a light, cover, fan, climate unit, scene or group, which have tools of their own. ' +
+                      'For on/off give name and on. Call it directly; no lookup is needed first. A name several devices share is refused with the candidates, and nothing is sent. ' +
+                      'For any other value give item_id and value, with ids from get_state; the item is the control within the device, and a wrong one is answered with available_items. ' +
+                      'It waits briefly for the device and says whether it confirmed: do not read it back. ' +
+                      'To switch a device use this, not a scene with a similar name.',
         inputSchema : {
             type       : 'object',
-            required   : ['id', 'item_id', 'value'],
             properties : {
-                id  : { type: 'string', description: 'Thing node ID (from get_all_states)' },
-                item_id   : { type: 'string', description: 'Item ID within the thing type (from get_all_states)' },
-                value     : { description: 'Value to set (e.g. "on", "off", brightness number, temperature, etc.)' }
+                name    : { type: 'string', description: 'Partial, case-insensitive name match' },
+                room    : { type: 'string', description: 'Room name, to pick between things that share a name. Not enough on its own.' },
+                on      : { type: 'boolean', description: 'true = on, false = off' },
+                id      : { type: 'string', description: 'Exact thing node ID, instead of name' },
+                item_id : { type: 'string', description: 'Item within the device, when it is not its one on/off control' },
+                value   : { description: 'Value for item_id (e.g. a number or a mode)' }
             }
         }
     },
@@ -629,13 +633,13 @@ function serverInstructions(locationName) {
 }
 
 // The everyday tools, for clients that hold the rest back until searched for.
-const UPFRONT_TOOLS = ['set_light', 'activate_scene', 'control_cover', 'control_fan', 'get_state'];
+const UPFRONT_TOOLS = ['set_light', 'control_device', 'activate_scene', 'control_cover', 'control_fan', 'get_state'];
 
 // Claude Code cuts the description of a tool it loads upfront here.
 const MAX_DESCRIPTION = 4096;
 
 // A tool's description with this house's own names in it, so a model writes "Kök" rather than
-// "köket" and need not look anything up. house: { rooms: { tool: [names] }, scenes, groups }.
+// "köket" and need not look anything up. house: { rooms: { tool: [names] }, scenes, groups, devices }.
 // Returns the tool itself when there is nothing to add; the catalog is never changed.
 function describeForHouse(tool, house) {
     const rooms = (house.rooms || {})[tool.name];
@@ -643,6 +647,7 @@ function describeForHouse(tool, house) {
         set_light      : ['Rooms with lights: ', rooms],
         control_cover  : ['Rooms with covers: ', rooms],
         control_fan    : ['Rooms with fans: ', rooms],
+        control_device : ['Devices it can switch: ', house.devices],
         activate_scene : ['Scenes: ', house.scenes],
         control_group  : ['Groups: ', house.groups]
     };

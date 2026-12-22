@@ -220,9 +220,9 @@ Those two classes are also the unit of [access control](#access-control): a toke
 
 Tools are exposed only when matching hardware is configured at that location — a server with no covers won't advertise `control_cover`. Things and Items can carry free-text **notes** and **tags**, and devices report derived **categories** (light, fan, cover, climate, spa, scene), all of which help the assistant pick the right device. Full parameters and examples are in **[docs/API.md](docs/API.md)**.
 
-The descriptions a client gets name this house's rooms, scenes and groups (4.6.0), so an assistant can call `set_light` or `activate_scene` directly instead of looking the names up first.
+The descriptions a client gets name this house's rooms, scenes and groups (4.6.0) and the devices `control_device` can switch (4.7.0), so an assistant can call `set_light` or `activate_scene` directly instead of looking the names up first.
 
-**Load the everyday control tools upfront** (*MCP* tab, off by default, 4.6.0) marks `set_light`, `activate_scene`, `control_cover`, `control_fan` and `get_state` with `_meta: { "anthropic/alwaysLoad": true }`. A client that searches for tools when it needs them then has these from the start: Claude Code does, and the MCP Client of node-red-contrib-agents (0.26.0) checks *Always* for them. A client that does not know the mark ignores it. With several houses, turn it on for the one you control most.
+**Load the everyday control tools upfront** (*MCP* tab, off by default, 4.6.0) marks `set_light`, `control_device` (since 4.7.0), `activate_scene`, `control_cover`, `control_fan` and `get_state` with `_meta: { "anthropic/alwaysLoad": true }`. A client that searches for tools when it needs them then has these from the start: Claude Code does, and the MCP Client of node-red-contrib-agents (0.26.0) checks *Always* for them. A client that does not know the mark ignores it. With several houses, turn it on for the one you control most.
 
 ### Access control
 
@@ -345,6 +345,12 @@ waits up to 1.5 s for the lamps to report the new state and names those that did
 `unconfirmed` (4.6.1), so an assistant need not read them back. Through *hal2Api* it does not wait.
 `control_cover`, `control_fan`, `control_climate` and `control_spa` take a room alone when it has one
 thing they can control, and `get_state` answers a room alone with everything in it, in short form.
+
+**A name is enough for other devices (4.7.0).** `control_device(name: "printer", on: true)` switches
+the one on/off control of that device; `id`, `item_id` and `value` work as before, and `item_id` is
+needed only for a device with several switches or for another value than on/off. A name several
+devices share is refused with the candidates, and a room alone is not taken, so that "off in the
+cellar" never reaches the one frost guard there. It waits for the answer as `set_light` does.
 
 A Thing's name has to be unique **within its room**, not across the house — two ceiling lamps may
 both be `Golvspot` as long as they are in different rooms, which is the rename rooms exist to make

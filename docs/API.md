@@ -122,20 +122,23 @@ Returns logged values of one device item over time: trends, statistics, graphs, 
 
 ### `control_device` ✏️ (write)
 
-Send a value to one item of a device. The fallback for what no other tool covers: prefer set_light, control_cover, control_fan, control_climate, activate_scene or control_group, which need no ids. Use id and item_id from get_state or get_all_states; the item is the control within the device (e.g. "On"), not the device's name. If item_id is wrong or read-only the error lists available_items.
+Turn a device on or off, or set one value on it: what is not a light, cover, fan, climate unit, scene or group, which have tools of their own. For on/off give name and on. Call it directly; no lookup is needed first. A name several devices share is refused with the candidates, and nothing is sent. For any other value give item_id and value, with ids from get_state; the item is the control within the device, and a wrong one is answered with available_items. It waits briefly for the device and says whether it confirmed: do not read it back. To switch a device use this, not a scene with a similar name.
 
 **Parameters**
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | yes | Thing node ID (from get_all_states) |
-| `item_id` | `string` | yes | Item ID within the thing type (from get_all_states) |
-| `value` | `any` | yes | Value to set (e.g. "on", "off", brightness number, temperature, etc.) |
+| `name` | `string` | no | Partial, case-insensitive name match |
+| `room` | `string` | no | Room name, to pick between things that share a name. Not enough on its own. |
+| `on` | `boolean` | no | true = on, false = off |
+| `id` | `string` | no | Exact thing node ID, instead of name |
+| `item_id` | `string` | no | Item within the device, when it is not its one on/off control |
+| `value` | `any` | no | Value for item_id (e.g. a number or a mode) |
 
 **Example**
 
 ```json
-{ "tool": "control_device", "args": { "id": "…", "item_id": "…", "value": "…" } }
+{ "tool": "control_device", "args": { "name": "…", "room": "…" } }
 ```
 
 ### `control_fan` ✏️ (write)

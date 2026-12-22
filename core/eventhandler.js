@@ -11,7 +11,7 @@ const { validateArgs, withoutNulls, unsupportedKeywords, invalidPatterns } = req
 const {
     MCP_TOOLS, toolClass,
     TOOL_HARDWARE_REQUIREMENTS, expandHaTypeFilter, deriveCategories,
-    itemMatchesHaTypeFilter, takesLightCommand, resolveLights, lightCommands, tookValue, asksLightFor, unknownRoom, roomsOf, roomState,
+    itemMatchesHaTypeFilter, takesLightCommand, writesOnOff, resolveLights, lightCommands, tookValue, asksLightFor, unknownRoom, roomsOf, roomState,
     serverInstructions, describeForHouse, markUpfront, nothingToCommand, itemSatisfies, fanValue, presenceIdentity, resolveByName, projectDevices
 } = require('./mcp-tools');
 const { createToolGate, requiredScopeChallenge,
@@ -21,7 +21,7 @@ const toolResult = require('../lib/tool-result');
 const groupAggregate = require('../resources/group-aggregate');
 const groupTools = require('../lib/group-tools');
 
-// How long set_light waits for the lamps to answer. They have within about a second; a model that is
+// How long set_light and control_device wait for an answer. Lamps have within about a second; a model that is
 // told nothing reads them back instead, at two seconds or more a time.
 const CONFIRM_MS = 1500;
 const CONFIRM_POLL_MS = 50;
@@ -1063,14 +1063,77 @@ module.exports = function(RED) {
                 });
             }
 
-            function controlDevice(thingId, itemId, value) {
-                node.debug('controlDevice: thingId=' + thingId + ', itemId=' + itemId + ', value=' + JSON.stringify(value));
+            // The on/off controls of a thing that a caller may write.
+            function switchesOf(id) {
+                const thing = RED.nodes.getNode(id);
+                return ((thing && thing.thingType && thing.thingType.items) || [])
+                    .filter(i => i.type !== 'status' && ['switch', 'light'].includes((i.haType || '').toLowerCase()));
+            }
+
+            // Whether control_device names this one: something to switch that set_light does not.
+            function switchable(d) {
+                const own = switchesOf(d.id).map(i => i.id);
+                return d.items.some(i => own.includes(i.item_id) && !writesOnOff(i));
+            }
+
+            // Waits until pending() is empty or the time is up. Answers what is still pending.
+            async function settled(pending) {
+                const giveUp = Date.now() + CONFIRM_MS;
+                while (pending().length && Date.now() < giveUp) {
+                    await new Promise(resolve => setTimeout(resolve, CONFIRM_POLL_MS));
+                }
+                return pending();
+            }
+
+            // A loopback item echoes the command as its state, which confirms nothing.
+            const reportsBack = (thing, itemId) =>
+                ['both', 'status'].includes((thing.thingType.items.find(i => i.id === itemId) || {}).type);
+
+            // args: id, or name (with room), and either on, or item_id with value (or on).
+            // A room alone is refused: "off in the cellar" must not reach the one frost guard there.
+            async function controlDevice(args, opts) {
+                node.debug('controlDevice: ' + JSON.stringify(args));
+                const onOff = { true: true, on: true, false: false, off: false };
+                const said  = String(args.value).toLowerCase();
+                const on    = args.on !== undefined ? args.on : (args.item_id || !(said in onOff) ? undefined : onOff[said]);
+                const value = args.item_id && args.value !== undefined ? args.value : on;
+                if (!args.id && !args.name) {
+                    return { error: 'Say which device: give name (with room if several share it) or id. Nothing was sent.' };
+                }
+                if (value === undefined) {
+                    return { error: 'Say what to do: on, or item_id and value. Nothing was sent.' };
+                }
+
+                let thingId = args.id;
+                if (!thingId) {
+                    const states = getAllStates();
+                    const accepts = args.item_id ? undefined : d => switchesOf(d.id).length > 0;
+                    const found = resolveByName(states, args, { accepts });
+                    if (found.error) { return found.error; }
+                    if (!found.devices.length) {
+                        return { error: 'No matching device found', available: states.filter(switchable).map(placed) };
+                    }
+                    thingId = found.devices[0].id;
+                }
                 const thing = RED.nodes.getNode(thingId);
                 if (!thing || thing.type !== 'hal2Thing') {
                     return { error: 'Thing not found: ' + thingId };
                 }
                 if (!thing.eventHandler || thing.eventHandler.id !== node.id) {
                     return { error: 'Thing not connected to this event handler' };
+                }
+
+                let itemId = args.item_id;
+                if (!itemId) {
+                    const switches = switchesOf(thingId);
+                    if (switches.length !== 1) {
+                        const all = thingItemsSummary(thing);
+                        return { error: (switches.length ? '"' + thing.name + '" has ' + switches.length + ' on/off controls: give item_id to pick one.'
+                                                         : '"' + thing.name + '" has no on/off control: give item_id and value.') + ' Nothing was sent.',
+                                 id: thingId, name: thing.name,
+                                 available_items: switches.length ? all.filter(i => switches.some(s => s.id === i.item_id)) : all };
+                    }
+                    itemId = switches[0].id;
                 }
                 const item = (thing.thingType.items || []).find(i => i.id === itemId);
                 if (!item) {
@@ -1082,7 +1145,21 @@ module.exports = function(RED) {
                              id: thingId, name: thing.name, available_items: thingItemsSummary(thing) };
                 }
                 node.publishCommand(thingId, itemId, value, { type: 'MCP tool', name: 'control_device' });
-                return { success: true, name: thing.name, item_id: itemId, value };
+
+                const device = getAllStates().find(d => d.id === thingId) || {};
+                const out = Object.assign({ success: true, name: thing.name }, device.room ? { room: device.room } : {}, { item_id: itemId, value });
+                if (opts && opts.wait === false) { return out; }
+                // What publishCommand puts on the bus, so "on" is recognised as true when it comes back.
+                const wanted = said in onOff && value === args.value ? onOff[said] : value;
+                if (!device.alive) {
+                    out.note = 'Sent, but the device is offline.';
+                } else if (!reportsBack(thing, itemId)) {
+                    out.note = 'Sent. The device does not report back.';
+                } else {
+                    const left = await settled(() => (tookValue(thing.state[itemId], wanted) ? [] : [itemId]));
+                    out.note = left.length ? 'Sent. The device has not said that it did it yet.' : 'Confirmed by the device, no need to read it back.';
+                }
+                return out;
             }
 
         // ── Shared tool dispatcher (used by the /mcp route and the hal2Api node) ──
@@ -1584,7 +1661,7 @@ module.exports = function(RED) {
 
                     // control_device
                     if (toolName === 'control_device') {
-                        const result = controlDevice(args.id, args.item_id, args.value);
+                        const result = await controlDevice(args, opts);
                         node.status({ fill: result.error ? 'red' : 'green', shape: 'dot', text: result.error ? 'error' : 'ready' });
                         return toolOk(JSON.stringify(result));
                     }
@@ -1670,9 +1747,7 @@ module.exports = function(RED) {
                                 out.offline.push(who);
                             } else if (commands.length && opts.wait !== false) {
                                 const thing = RED.nodes.getNode(device.id);
-                                // A loopback item echoes the command as its state, which confirms nothing.
-                                const reports = c => ['both', 'status'].includes((thing.thingType.items.find(i => i.id === c.item_id) || {}).type);
-                                const answering = commands.filter(reports);
+                                const answering = commands.filter(c => reportsBack(thing, c.item_id));
                                 if (answering.length) { awaited.push({ who: Object.assign({}, who, label), thing, commands: answering }); }
                                 else { out.unconfirmed.push(Object.assign({}, who, label, { reason: 'does not report back' })); }
                             }
@@ -1689,11 +1764,7 @@ module.exports = function(RED) {
                         }
 
                         const silent = () => awaited.filter(a => !a.commands.every(c => tookValue(a.thing.state[c.item_id], c.value)));
-                        const giveUp = Date.now() + CONFIRM_MS;
-                        while (silent().length && Date.now() < giveUp) {
-                            await new Promise(resolve => setTimeout(resolve, CONFIRM_POLL_MS));
-                        }
-                        out.unconfirmed.push(...silent().map(a => Object.assign({}, a.who, { reason: 'no answer yet' })));
+                        out.unconfirmed.push(...(await settled(silent)).map(a => Object.assign({}, a.who, { reason: 'no answer yet' })));
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
                         if (opts.wait === false) {
@@ -1968,6 +2039,7 @@ module.exports = function(RED) {
                 rooms  : Object.fromEntries([['set_light', d => d.items.some(takesLightCommand)],
                     ['control_cover', canControl('control_cover')], ['control_fan', canControl('control_fan')]]
                     .map(([name, able]) => [name, roomsOf(states.filter(able))])),
+                devices: states.filter(switchable).map(d => d.name + (d.room ? ' (' + d.room + ')' : '')).sort((a, b) => a.localeCompare(b)),
                 scenes : states.filter(canControl('activate_scene')).map(d => d.name).sort((a, b) => a.localeCompare(b)),
                 groups : ((typeof node.getGroups === 'function') ? node.getGroups() : [])
                     .filter(g => g.commandMembers > 0).map(g => g.name).sort((a, b) => a.localeCompare(b))

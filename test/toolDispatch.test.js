@@ -15,6 +15,7 @@ const TYPES = {
     relay   : [{ id: 'on', name: 'On', haType: 'switch', type: 'both' }],
     mute    : [{ id: 'on', name: 'On', haType: 'light', type: 'command' }],
     dual    : [{ id: 'on1', name: 'On1', haType: 'switch', type: 'both' }, { id: 'on2', name: 'On2', haType: 'switch', type: 'both' }],
+    readonly: [{ id: 'on', name: 'On', haType: 'switch', type: 'status' }],
     fan     : [{ id: 'speed', name: 'Speed', haType: 'fan' }],
     cover   : [{ id: 'pos', name: 'Position', haType: 'cover' }],
     scene   : [{ id: 'active', name: 'Active', haType: 'scene' }]
@@ -495,9 +496,107 @@ describe('what tools/list says about this house', function () {
         house.close();
         house = makeHandler(ROOMS, { mcpLoadUpfront: true });
         const marked = tools => tools.filter(t => t._meta && t._meta['anthropic/alwaysLoad'] === true).map(t => t.name).sort();
-        const want = ['activate_scene', 'control_cover', 'control_fan', 'get_state', 'set_light'];
+        const want = ['activate_scene', 'control_cover', 'control_device', 'control_fan', 'get_state', 'set_light'];
         assert.deepStrictEqual(marked(await listed()), want);
         assert.deepStrictEqual(marked(house.listTools({ meta: true })), want);
+    });
+});
+
+describe('control_device takes a name', function () {
+    const SHOP = [
+        { id: 'printer',   name: 'Eluttag Printer', room: 'Hobbyrum', type: 'relay', classes: { on: 'appliance' } },
+        { id: 'printing',  name: 'Scen Printer Active', type: 'scene' },
+        { id: 'kok-el',    name: 'Eluttag Element', room: 'Kök',        type: 'relay', classes: { on: 'appliance' } },
+        { id: 'tvatt-el',  name: 'Eluttag Element', room: 'Tvättstuga', type: 'relay', classes: { on: 'appliance' } },
+        { id: 'tak',       name: 'Taklampa', room: 'Kök', type: 'relay', classes: { on: 'light' } },
+        { id: 'pump',      name: 'Pump', room: 'Källare', type: 'dual', classes: { on1: 'appliance', on2: 'appliance' } },
+        { id: 'sensor',    name: 'Läge', room: 'Hall', type: 'readonly' },
+        { id: 'lins',      name: 'Spis', room: 'Kök', type: 'relay', classes: { on: 'appliance' }, answers: false }
+    ];
+    let house;
+    beforeEach(function () { house = makeHandler(SHOP); });
+    afterEach(function () { house.close(); });
+
+    it('switches the one device with that name, past a scene that shares it', async function () {
+        const out = await house.call('control_device', { name: 'printer', on: true });
+        assert.deepStrictEqual(house.sent, [['printer', 'on', true]]);
+        assert.strictEqual(out.success, true);
+        assert.strictEqual(out.name, 'Eluttag Printer');
+        assert.strictEqual(out.room, 'Hobbyrum');
+        assert.ok(/^Confirmed/.test(out.note));
+    });
+
+    it('reads value on/off without an item as on', async function () {
+        await house.call('control_device', { name: 'printer', value: 'off' });
+        await house.call('control_device', { name: 'printer', value: true });
+        assert.deepStrictEqual(house.sent, [['printer', 'on', false], ['printer', 'on', true]]);
+    });
+
+    it('refuses a name two devices share, and follows the room', async function () {
+        const out = await house.call('control_device', { name: 'element', on: false });
+        assert.strictEqual(out.error, 'ambiguous_name');
+        assert.deepStrictEqual(house.sent, []);
+        await house.call('control_device', { name: 'element', room: 'Kök', on: false });
+        assert.deepStrictEqual(house.sent, [['kok-el', 'on', false]]);
+    });
+
+    it('does not take a room alone, or nothing at all', async function () {
+        for (const args of [{ room: 'Hobbyrum', on: false }, { on: false }, {}]) {
+            assert.ok((await house.call('control_device', args)).error, JSON.stringify(args));
+        }
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('asks which item when a device has several switches', async function () {
+        const out = await house.call('control_device', { name: 'pump', on: true });
+        assert.ok(out.error);
+        assert.deepStrictEqual(out.available_items.map(i => i.item_id), ['on1', 'on2']);
+        assert.deepStrictEqual(house.sent, []);
+        await house.call('control_device', { name: 'pump', item_id: 'on2', on: true });
+        assert.deepStrictEqual(house.sent, [['pump', 'on2', true]]);
+    });
+
+    it('never writes a read-only switch', async function () {
+        const out = await house.call('control_device', { name: 'läge', on: true });
+        assert.ok(out.error);
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('needs to be told what to send', async function () {
+        for (const args of [{ name: 'printer' }, { name: 'printer', value: 40 }, { id: 'printer', item_id: 'on' }]) {
+            assert.ok((await house.call('control_device', args)).error, JSON.stringify(args));
+        }
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('names the devices when nothing matches', async function () {
+        const out = await house.call('control_device', { name: 'finns inte', on: true });
+        assert.ok(out.error);
+        assert.deepStrictEqual(out.available.map(d => d.id).sort(), ['kok-el', 'lins', 'printer', 'pump', 'tvatt-el']);
+    });
+
+    it('works with id, item_id and value as before', async function () {
+        const out = await house.call('control_device', { id: 'printer', item_id: 'on', value: 'on' });
+        assert.deepStrictEqual(house.sent, [['printer', 'on', true]]);
+        assert.strictEqual(out.success, true);
+        assert.strictEqual(out.item_id, 'on');
+        assert.strictEqual(out.value, 'on');
+        assert.ok((await house.call('control_device', { id: 'nej', item_id: 'on', value: 1 })).error);
+    });
+
+    it('says so when the device has not answered, and does not wait for hal2Api', async function () {
+        const out = await house.call('control_device', { name: 'spis', on: true });
+        assert.strictEqual(out.success, true);
+        assert.ok(/not/.test(out.note), out.note);
+        const started = Date.now();
+        await house.call('control_device', { name: 'spis', on: true }, { wait: false });
+        assert.ok(Date.now() - started < 500);
+    });
+
+    it('names what it can switch in its description, lights left to set_light', async function () {
+        const text = (await house.rpc('tools/list')).result.tools.find(t => t.name === 'control_device').description;
+        assert.ok(text.includes('Eluttag Printer (Hobbyrum)'), text);
+        assert.ok(!text.includes('Taklampa') && !text.includes('Läge') && !text.includes('Scen Printer'), text);
     });
 });
 
