@@ -340,7 +340,9 @@ kitchen, `room` may be a list, and `name` with `room` means every match in that 
 there is a Play 1 and a Play 2 is both. Only what is a light counts, so the coffee machine's socket
 is never one of them. A room that does not exist, or one of several that lacks the name, sends
 nothing at all, and neither does a call that says no room, name or id. The answer lists what was
-`sent`, which of those lamps are `offline`, and what was `skipped` because a lamp cannot do it.
+`sent`, which of those lamps are `offline`, and what was `skipped` because a lamp cannot do it. It
+waits up to 1.5 s for the lamps to report the new state and names those that did not under
+`unconfirmed` (4.6.1), so an assistant need not read them back. Through *hal2Api* it does not wait.
 `control_cover`, `control_fan`, `control_climate` and `control_spa` take a room alone when it has one
 thing they can control, and `get_state` answers a room alone with everything in it, in short form.
 

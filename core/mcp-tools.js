@@ -241,7 +241,7 @@ const MCP_TOOLS = [
         description : 'Turn lights on or off, or set brightness or colour. Give room alone for every light in it (a list for several rooms), room and name for one lamp, or name alone when only one lamp has it. ' +
                       'Call it directly; no lookup is needed first. Several settings can go in one call. ' +
                       'name is a partial, case-insensitive match on the lamp\'s name, or on the label of one channel of a double switch. A name several lamps share is refused with the candidates, and nothing is sent. ' +
-                      'The answer lists what was sent, which lamps are offline and what a lamp could not do.',
+                      'It waits briefly for the lamps and says whether they confirmed: do not read them back. The answer also lists lamps that are offline and what a lamp could not do.',
         inputSchema : {
             type       : 'object',
             properties : {
@@ -591,6 +591,17 @@ function lightCommands(items, args) {
     }
     return out;
 }
+
+// Whether an item's state is the value it was told to take. Numbers and colours may come back
+// rounded, so they are compared with a little room; on/off is not.
+function tookValue(state, value) {
+    if (state === undefined || state === null) { return false; }
+    if (typeof value === 'boolean' || typeof state === 'boolean') { return state === value; }
+    const parts = v => String(v).split(',').map(x => (x.trim() === '' ? NaN : Number(x)));
+    const a = parts(state), b = parts(value);
+    if (a.concat(b).some(n => !Number.isFinite(n))) { return lower(state) === lower(value); }
+    return a.length === b.length && a.every((n, i) => Math.abs(n - b[i]) <= 2);
+}
 const asksLightFor = args => Object.keys(LIGHT_SETTINGS).some(k => args[k] !== undefined);
 
 // Everything in a room, short: what each thing is called and what its items say.
@@ -770,6 +781,7 @@ module.exports = {
     takesLightCommand,
     resolveLights,
     lightCommands,
+    tookValue,
     asksLightFor,
     unknownRoom,
     roomsOf,

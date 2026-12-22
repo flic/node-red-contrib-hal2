@@ -81,7 +81,9 @@ module.exports = function(RED) {
             node.status({ fill: 'blue', shape: 'dot', text: tool });
 
             try {
-                const out = await target.callTool(tool, args, msg.claims || null);
+                // wait: false — a flow commands lamps one after another, and set_light's wait for each to
+                // answer would add up.
+                const out = await target.callTool(tool, args, msg.claims || null, { wait: false });
 
                 if (!out || out.ok !== true) {
                     return fail((out && out.message) || 'Tool call failed', out && out.code);

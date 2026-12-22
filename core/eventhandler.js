@@ -11,7 +11,7 @@ const { validateArgs, withoutNulls, unsupportedKeywords, invalidPatterns } = req
 const {
     MCP_TOOLS, toolClass,
     TOOL_HARDWARE_REQUIREMENTS, expandHaTypeFilter, deriveCategories,
-    itemMatchesHaTypeFilter, takesLightCommand, resolveLights, lightCommands, asksLightFor, unknownRoom, roomsOf, roomState,
+    itemMatchesHaTypeFilter, takesLightCommand, resolveLights, lightCommands, tookValue, asksLightFor, unknownRoom, roomsOf, roomState,
     serverInstructions, describeForHouse, markUpfront, nothingToCommand, itemSatisfies, fanValue, presenceIdentity, resolveByName, projectDevices
 } = require('./mcp-tools');
 const { createToolGate, requiredScopeChallenge,
@@ -20,6 +20,11 @@ const { createToolGate, requiredScopeChallenge,
 const toolResult = require('../lib/tool-result');
 const groupAggregate = require('../resources/group-aggregate');
 const groupTools = require('../lib/group-tools');
+
+// How long set_light waits for the lamps to answer. They have within about a second; a model that is
+// told nothing reads them back instead, at two seconds or more a time.
+const CONFIRM_MS = 1500;
+const CONFIRM_POLL_MS = 50;
 
 // ── HTTP helpers ──────────────────────────────────────────────────────────────
 
@@ -1652,7 +1657,8 @@ module.exports = function(RED) {
                             return toolOk(JSON.stringify({ error: 'No matching light found', available }));
                         }
 
-                        const out = { sent: [], offline: [], skipped: [] };
+                        const out = { sent: [], offline: [], skipped: [], unconfirmed: [] };
+                        const awaited = [];     // { who, thing, commands } for the lamps that can answer
                         for (const { device, items } of matched) {
                             const who = Object.assign(device.room ? { room: device.room } : {}, { name: device.name });
                             const { commands, did, lacks } = lightCommands(items, args);
@@ -1660,7 +1666,16 @@ module.exports = function(RED) {
                             // One channel of a double switch: say which, the thing's name does not.
                             const label = items.length < device.items.length ? { label: items.map(i => i.label).join(', ') } : {};
                             if (commands.length) { out.sent.push(Object.assign({}, who, label, did)); }
-                            if (commands.length && !device.alive) { out.offline.push(who); }
+                            if (commands.length && !device.alive) {
+                                out.offline.push(who);
+                            } else if (commands.length && opts.wait !== false) {
+                                const thing = RED.nodes.getNode(device.id);
+                                // A loopback item echoes the command as its state, which confirms nothing.
+                                const reports = c => ['both', 'status'].includes((thing.thingType.items.find(i => i.id === c.item_id) || {}).type);
+                                const answering = commands.filter(reports);
+                                if (answering.length) { awaited.push({ who: Object.assign({}, who, label), thing, commands: answering }); }
+                                else { out.unconfirmed.push(Object.assign({}, who, label, { reason: 'does not report back' })); }
+                            }
                             if (lacks.length) {
                                 out.skipped.push(Object.assign({}, who, label,
                                     { reason: items.some(takesLightCommand) ? 'no ' + lacks.join(', no ') : 'not classed as a light' }));
@@ -1673,10 +1688,26 @@ module.exports = function(RED) {
                                 'An on/off command needs an item that is a light: ha_type "light", or "switch" with device_class "light" — a switch with no device_class could be driving anything and is not written. Set the device class on the Thing, or use control_device to command the item directly.')));
                         }
 
+                        const silent = () => awaited.filter(a => !a.commands.every(c => tookValue(a.thing.state[c.item_id], c.value)));
+                        const giveUp = Date.now() + CONFIRM_MS;
+                        while (silent().length && Date.now() < giveUp) {
+                            await new Promise(resolve => setTimeout(resolve, CONFIRM_POLL_MS));
+                        }
+                        out.unconfirmed.push(...silent().map(a => Object.assign({}, a.who, { reason: 'no answer yet' })));
+
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
+                        if (opts.wait === false) {
+                            out.note = 'Sent, not confirmed by the lamps.';
+                        } else if (out.unconfirmed.length) {
+                            out.note = 'Sent. The lamps under unconfirmed have not said that they did it; the others have.';
+                        } else if (out.offline.length) {
+                            out.note = 'Confirmed by the lamps that are online, no need to read them back.';
+                        } else {
+                            out.note = 'Confirmed by the lamps, no need to read them back.';
+                        }
+                        if (!out.unconfirmed.length) { delete out.unconfirmed; }
                         if (!out.offline.length) { delete out.offline; }
                         if (!out.skipped.length) { delete out.skipped; }
-                        out.note = 'Sent, not confirmed by the lamps.';
                         return toolOk(JSON.stringify(out));
                     }
                     return undefined;

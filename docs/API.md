@@ -338,7 +338,7 @@ Send one command to every member of a group that takes commands, e.g. all lamps 
 
 ### `set_light` ✏️ (write)
 
-Turn lights on or off, or set brightness or colour. Give room alone for every light in it (a list for several rooms), room and name for one lamp, or name alone when only one lamp has it. Call it directly; no lookup is needed first. Several settings can go in one call. name is a partial, case-insensitive match on the lamp's name, or on the label of one channel of a double switch. A name several lamps share is refused with the candidates, and nothing is sent. The answer lists what was sent, which lamps are offline and what a lamp could not do.
+Turn lights on or off, or set brightness or colour. Give room alone for every light in it (a list for several rooms), room and name for one lamp, or name alone when only one lamp has it. Call it directly; no lookup is needed first. Several settings can go in one call. name is a partial, case-insensitive match on the lamp's name, or on the label of one channel of a double switch. A name several lamps share is refused with the candidates, and nothing is sent. It waits briefly for the lamps and says whether they confirmed: do not read them back. The answer also lists lamps that are offline and what a lamp could not do.
 
 > **Requires hardware:** at least one item of type `light`, `dimmer` at this location, or one declared `light`.
 

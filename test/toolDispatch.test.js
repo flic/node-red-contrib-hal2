@@ -11,9 +11,10 @@ const { EventEmitter } = require('node:events');
 const HANDLER = path.join(__dirname, '..', 'core', 'eventhandler.js');
 
 const TYPES = {
-    dimmable: [{ id: 'on', name: 'On', haType: 'light' }, { id: 'dim', name: 'Brightness', haType: 'dimmer' }],
-    relay   : [{ id: 'on', name: 'On', haType: 'switch' }],
-    dual    : [{ id: 'on1', name: 'On1', haType: 'switch' }, { id: 'on2', name: 'On2', haType: 'switch' }],
+    dimmable: [{ id: 'on', name: 'On', haType: 'light', type: 'both' }, { id: 'dim', name: 'Brightness', haType: 'dimmer', type: 'both' }],
+    relay   : [{ id: 'on', name: 'On', haType: 'switch', type: 'both' }],
+    mute    : [{ id: 'on', name: 'On', haType: 'light', type: 'command' }],
+    dual    : [{ id: 'on1', name: 'On1', haType: 'switch', type: 'both' }, { id: 'on2', name: 'On2', haType: 'switch', type: 'both' }],
     fan     : [{ id: 'speed', name: 'Speed', haType: 'fan' }],
     cover   : [{ id: 'pos', name: 'Position', haType: 'cover' }],
     scene   : [{ id: 'active', name: 'Active', haType: 'scene' }]
@@ -60,7 +61,7 @@ function makeHandler(things, config) {
     for (const t of things) {
         nodes[t.id] = {
             id: t.id, type: 'hal2Thing', name: t.name, room: t.room ? 'room-' + t.room : '',
-            eventHandler: handler, state: t.state || {}, last_change: {}, alive: true,
+            eventHandler: handler, state: Object.assign({}, t.state), last_change: {}, alive: true,
             // A label is an attribute named after the item it labels.
             thingType: {
                 id: 'tt-' + t.type, name: t.type, items: TYPES[t.type],
@@ -69,7 +70,14 @@ function makeHandler(things, config) {
             attributes: Object.entries(t.labels || {}).map(([id, val]) => ({ id, val })),
             itemFacts: Object.entries(t.classes || {}).map(([item, value]) => ({ kind: 'device_class', item, value }))
         };
-        handler.on('command_' + t.id, (item, value) => sent.push([t.id, item, value]));
+        // A lamp answers after t.answers ms (at once unless said), with t.reports in place of the
+        // value when it settles elsewhere, or never when answers is false.
+        handler.on('command_' + t.id, (item, value) => {
+            sent.push([t.id, item, value]);
+            if (t.answers === false) { return; }
+            const report = () => { nodes[t.id].state[item] = t.reports === undefined ? value : t.reports; };
+            if (t.answers) { setTimeout(report, t.answers); } else { report(); }
+        });
     }
     return {
         sent,
@@ -86,7 +94,7 @@ function makeHandler(things, config) {
         raw: async (tool, args) => (await handler.callTool(tool, args)).text,
         // Stops the handler's timers, which otherwise keep mocha running after the last test.
         close: () => handler.emit('close'),
-        call: async (tool, args) => JSON.parse((await handler.callTool(tool, args)).text)
+        call: async (tool, args, opts) => JSON.parse((await handler.callTool(tool, args, null, opts)).text)
     };
 }
 
@@ -113,7 +121,7 @@ describe('set_light reaches the lamp that was asked for', function () {
         const out = await house.call('set_light', { name: 'Taklampa', room: 'Kök', on: false });
         assert.deepStrictEqual(house.sent, [['kok-tak', 'on', false]]);
         assert.deepStrictEqual(out.sent, [{ room: 'Kök', name: 'Taklampa', on: false }]);
-        assert.ok(/not confirmed/i.test(out.note));
+        assert.ok(/^Confirmed/.test(out.note));
     });
 
     it('refuses a name several lamps answer to, and sends nothing', async function () {
@@ -305,6 +313,62 @@ describe('set_light takes a room', function () {
         }
         const bad = await house.rpc('tools/call', { name: 'set_light', arguments: { room: [7], on: true } });
         assert.strictEqual(bad.result.isError, true);
+    });
+});
+
+describe('set_light waits for the lamps to answer', function () {
+    const lamp = (id, extra) => Object.assign({ id, name: id, room: 'Rum', type: 'dimmable' }, extra);
+    let house;
+    afterEach(function () { house.close(); });
+    const timed = async (args, opts) => {
+        const t = Date.now();
+        const out = await house.call('set_light', args, opts);
+        return { out, ms: Date.now() - t };
+    };
+
+    it('answers as soon as the last one has, and says they are confirmed', async function () {
+        house = makeHandler([lamp('a', { answers: 60 }), lamp('b', { answers: 150 })]);
+        const { out, ms } = await timed({ room: 'Rum', on: true });
+        assert.ok(ms >= 140 && ms < 700, ms + ' ms');
+        assert.ok(!('unconfirmed' in out));
+        assert.ok(/^Confirmed/.test(out.note) && /no need to read/i.test(out.note));
+    });
+
+    it('names the lamp that stays silent, after a second and a half', async function () {
+        house = makeHandler([lamp('a'), lamp('b', { answers: false })]);
+        const { out, ms } = await timed({ room: 'Rum', on: true });
+        assert.ok(ms >= 1400 && ms < 2200, ms + ' ms');
+        assert.deepStrictEqual(out.unconfirmed, [{ room: 'Rum', name: 'b', reason: 'no answer yet' }]);
+        assert.ok(!/^Confirmed/.test(out.note));
+        assert.strictEqual(out.sent.length, 2);
+    });
+
+    it('does not take a lamp that answers something else for one that obeyed', async function () {
+        house = makeHandler([lamp('a', { reports: false })]);
+        const { out } = await timed({ name: 'a', on: true });
+        assert.strictEqual(out.unconfirmed.length, 1);
+    });
+
+    it('allows for a dimmer that rounds', async function () {
+        house = makeHandler([lamp('a', { reports: 29.8 })]);
+        const { out, ms } = await timed({ name: 'a', brightness: 30 });
+        assert.ok(!out.unconfirmed && ms < 500, ms + ' ms');
+    });
+
+    it('does not wait for a lamp that is offline, or one that never reports', async function () {
+        house = makeHandler([lamp('a', { answers: false, state: { 1: false } }), lamp('b', { type: 'mute', answers: false })]);
+        const { out, ms } = await timed({ room: 'Rum', on: true });
+        assert.ok(ms < 300, ms + ' ms');
+        assert.deepStrictEqual(out.offline, [{ room: 'Rum', name: 'a' }]);
+        assert.deepStrictEqual(out.unconfirmed, [{ room: 'Rum', name: 'b', reason: 'does not report back' }]);
+    });
+
+    it('does not hold up a flow, which commands lamps one after another', async function () {
+        house = makeHandler([lamp('a', { answers: false })]);
+        const { out, ms } = await timed({ name: 'a', on: true }, { wait: false });
+        assert.ok(ms < 100, ms + ' ms');
+        assert.ok(!('unconfirmed' in out));
+        assert.ok(/not confirmed/.test(out.note));
     });
 });
 
