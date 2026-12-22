@@ -51,7 +51,7 @@ Each tool below is tagged 👁 **read** or ✏️ **write**. Those classes are w
 
 ### `get_all_states` 👁 (read)
 
-Returns the current state of all devices/things connected to this event handler. The response includes a location field (e.g. "Home" or "Cabin") identifying which property this server controls. Use fields="summary" (default) for a lightweight list with id, name, type_name, room and alive — ideal for orientation and ID lookup. Use fields="items" for a compact per-device item index (id, name, room, type_name, items:[{item_id, item_name, ha_type, history}]) — cheap way to find an item_id without the full dump. Use fields="full" to include all items with item_id, item_name, ha_type and current value. Each item and each device always includes a last_change field (ISO 8601 UTC timestamp, null if the value has not changed since startup) — when the value last actually changed. Use this to answer "when did X happen?" without an extra get_history call. Each device has an alive field (true/false) — if false the device is offline. Only items with a ha_type are included in full mode. Responses include free-text notes and tags on both Thing and Item level when configured — use them to disambiguate what a device actually measures or controls (e.g. "Pool Sensor" notes: "pool water temperature"). Every device carries room when it has one — the room it was installed in, present in all three fields modes. It is absent when the device has none, which is normal and complete for scenes, people and phones, not a gap to fill. Read it before assuming two devices with the same name are the same device: since the room left the name, several things may legitimately be called "Golvspot". Each device also includes a categories field listing which control categories it falls into (climate, spa, light, fan, cover, scene), derived from its items — use this to identify what kind of device it is at a glance. ha_type accepts both literal item types (e.g. "light", "temperature") and category aliases that expand to their underlying types — e.g. "climate" matches devices with target temperature / ac mode / fan mode / swing mode. Supported aliases: climate, spa, light, fan, cover, scene. Use tag to limit results to devices/items tagged with a specific keyword. Supports optional pagination via offset and limit. The response includes total.
+Returns the devices (things) at this location with their state, and the groups. For one device or one room use get_state; to control something call its tool directly, no lookup is needed first. fields="summary" (default): id, name, room, type_name, alive, categories. fields="items": the item index, for finding an item_id. fields="full": every item with its value; large, so filter it. Every device carries room when it has one, the room it was installed in; scenes, people and phones have none, and several things may share a name in different rooms. alive false means the device is offline. last_change is when a value last changed (ISO 8601 UTC, null if not since startup): it answers "when did X happen?" without get_history. notes and tags, on things and items, say what a device really measures or controls. categories says what it can be controlled as: climate, spa, light, fan, cover, scene. Filters: room (exact), tag, and ha_type, which takes an item type ("temperature") or a category ("climate"). With a room the groups are left out. Page with offset and limit; total is always given.
 
 **Parameters**
 
@@ -72,7 +72,7 @@ Returns the current state of all devices/things connected to this event handler.
 
 ### `get_state` 👁 (read)
 
-Returns the complete state for a specific device. Use this to fetch full details for one device by its id. Provide id for an exact lookup or name for a partial, case-insensitive match. Response includes notes and tags on both Thing and Item level when configured. Each item and the device itself include last_change (ISO 8601 UTC) — when the value last actually changed. Optionally provide item_id to return only a single item value — the item is a measurement/control within the device, not the device name. If item_id is wrong, the error response lists available_items for that thing so you can pick the right one.
+Returns the current state of one device, or of everything in a room. Give id, or name (partial, case-insensitive) with room if several share it; room alone gives every device in it in short form. Items carry item_id, value and last_change (ISO 8601 UTC, when the value last changed), with notes and tags where configured. Give item_id for a single value: an item is a measurement or control within the device. If it is wrong the error lists available_items.
 
 **Parameters**
 
@@ -80,7 +80,7 @@ Returns the complete state for a specific device. Use this to fetch full details
 |---|---|---|---|
 | `id` | `string` | no | Exact thing node ID |
 | `name` | `string` | no | Partial, case-insensitive name match (alternative to id) |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `room` | `string` | no | Room name. Alone: everything in the room. With name, picks between things that share it. |
 | `item_id` | `string` | no | If provided, returns only this item within the device |
 
 **Example**
@@ -91,7 +91,7 @@ Returns the complete state for a specific device. Use this to fetch full details
 
 ### `get_history` 👁 (read)
 
-Returns logged historical values for a specific device item — temperature and other sensor readings over time, time series for a graph/chart, trends, statistics, activity. Use this whenever the user asks about history, statistics, trends, activity over time, how often something happened, when it last changed, or similar time-based questions. Items that support history are marked with history:true in get_all_states. NOTE: a thing is the device, an item is a measurement/control WITHIN it — they are separate namespaces with separate names (e.g. the device "Lake Water Sensor" contains an item named "Temperature"), so a thing name will not match an item name. If you know the device but not the exact item, pass ha_type (e.g. ha_type="temperature") and the server resolves the item for you. If a device has several items of the same ha_type (e.g. an indoor and an outdoor temperature), combine ha_type with tag (e.g. tag="outdoor") to pick the right one — items and their tags are listed in available_items when the match is ambiguous. If item resolution fails, the error response includes available_items (item_id, item_name, ha_type, history) for that thing — pick from it, no full get_all_states dump needed. Returns an array of objects with timestamp (ISO 8601 UTC, e.g. "2026-05-28T12:03:11.000Z") and state fields, sorted oldest-first. Time window — use one of these forms: (1) hours: number of hours back from now (default: 24); (2) from + to: explicit ISO datetime strings or epoch ms, e.g. from="2026-05-01T00:00:00" to="2026-05-02T00:00:00"; (3) from only: from that point until now; (4) at: returns the single most recent record at or before that moment — useful for "what was the value at time X?". Use offset and limit to page through large result sets (default limit: 500). The response includes total so you know how many calls are needed. DOWNSAMPLING: for long ranges of a NUMERIC item (e.g. a week of temperature for a graph), set bucket to "minute", "hour" or "day" (or bucket_seconds for a custom interval). The server then aggregates per time bucket and returns a compact "buckets" array — each entry { start, count, avg, min, max } (avg/min/max rounded to numeric_precision; bucket start is local time, e.g. a "day" is local midnight) — instead of all raw samples. Prefer this over fetching raw data and averaging yourself. Buckets with no data are omitted. Aggregation is numeric-only; for non-numeric items (on/off, mode) use bucket="raw" (the default).
+Returns logged values of one device item over time: trends, statistics, graphs, how often or when something happened. Name the device with id or name, and the item with ha_type (e.g. "temperature"), item_name or item_id; add tag when several items share a type (e.g. "outdoor"). A device's name is not an item's name. If the item cannot be settled the error lists available_items, so no lookup is needed first. Time window: hours back from now (default 24); from and to; from alone, until now; or at, the latest record at or before that moment. Raw records come oldest first with ISO 8601 UTC timestamps, paged with offset and limit (default 500); total says how many there are. For a long range of a NUMERIC item set bucket to "minute", "hour" or "day" (or bucket_seconds): the server returns { start, count, avg, min, max } per local-time bucket, empty ones omitted. Prefer that to averaging raw data. On/off and mode items have raw records only.
 
 **Parameters**
 
@@ -99,7 +99,7 @@ Returns logged historical values for a specific device item — temperature and 
 |---|---|---|---|
 | `id` | `string` | no | Exact thing node ID (from get_all_states) |
 | `name` | `string` | no | Partial, case-insensitive name match (alternative to id) |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `room` | `string` | no | Room name, to pick between things that share a name. |
 | `item_id` | `string` | no | Item ID (from get_all_states). The item is the measurement within the thing — NOT the thing/device name. |
 | `item_name` | `string` | no | Item name, partial case-insensitive match (alternative to item_id). Must be an item name (e.g. "Temperature"), not the device name. |
 | `ha_type` | `string` | no | Resolve the item by its ha_type within the thing (e.g. "temperature", "humidity", "power"). Convenient when you know the device but not the item name. Aliases like "climate"/"light" expand. |
@@ -122,7 +122,7 @@ Returns logged historical values for a specific device item — temperature and 
 
 ### `control_device` ✏️ (write)
 
-Send a command to a specific device item. Use id and item_id from get_all_states. The item is the control WITHIN the device (e.g. an "On" item), not the device name. If the item_id is wrong or read-only, the error response lists available_items (item_id, item_name, ha_type, read_only) for that thing — pick a controllable one from it.
+Send a value to one item of a device. The fallback for what no other tool covers: prefer set_light, control_cover, control_fan, control_climate, activate_scene or control_group, which need no ids. Use id and item_id from get_state or get_all_states; the item is the control within the device (e.g. "On"), not the device's name. If item_id is wrong or read-only the error lists available_items.
 
 **Parameters**
 
@@ -140,7 +140,7 @@ Send a command to a specific device item. Use id and item_id from get_all_states
 
 ### `control_fan` ✏️ (write)
 
-Control a ceiling fan. Identify by id or name (partial, case-insensitive). Speed 0 = off, 1 = low, 2 = medium, 3 = high. Current speed is available via get_all_states.
+Control a fan. Give room when it has one fan, or name (partial, case-insensitive), or id. Speed 0 = off, 1 = low, 2 = medium, 3 = high; a fan with one speed is on for anything above 0.
 
 > **Requires hardware:** at least one item of type `fan` at this location, or one declared `fan`.
 
@@ -150,7 +150,7 @@ Control a ceiling fan. Identify by id or name (partial, case-insensitive). Speed
 |---|---|---|---|
 | `id` | `string` | no | Exact thing node ID (from get_all_states) |
 | `name` | `string` | no | Partial, case-insensitive name match |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `room` | `string` | no | Room name. Enough on its own when only one thing there fits; with name, picks between things that share it. |
 | `speed` | `number` | no | 0 = off, 1 = low, 2 = medium, 3 = high |
 
 **Example**
@@ -179,7 +179,7 @@ Returns all scenes with their current status (active/inactive) and last_change (
 
 ### `activate_scene` ✏️ (write)
 
-Activate or deactivate a scene by name or ID; activates unless active is false. Use get_scenes to find available scenes.
+Activate a scene by name (partial, case-insensitive) or id; active false deactivates it. Call it directly.
 
 > **Requires hardware:** at least one item of type `scene` at this location.
 
@@ -189,7 +189,7 @@ Activate or deactivate a scene by name or ID; activates unless active is false. 
 |---|---|---|---|
 | `id` | `string` | no | Exact thing node ID (from get_scenes) |
 | `name` | `string` | no | Partial, case-insensitive name match |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `room` | `string` | no | Room name, to pick between things that share a name. |
 | `active` | `boolean` | no | true (default) = activate, false = deactivate |
 
 **Example**
@@ -200,7 +200,7 @@ Activate or deactivate a scene by name or ID; activates unless active is false. 
 
 ### `control_cover` ✏️ (write)
 
-Control curtains, blinds or shutters. Identify by id or name (partial, case-insensitive). Use position to set an exact opening level, or open/close as a shortcut. Current position is available via get_all_states.
+Control curtains, blinds or shutters. Give room when it has one, or name (partial, case-insensitive), or id. Use position for an exact opening, or open true/false.
 
 > **Requires hardware:** at least one item of type `cover` at this location.
 
@@ -210,7 +210,7 @@ Control curtains, blinds or shutters. Identify by id or name (partial, case-inse
 |---|---|---|---|
 | `id` | `string` | no | Exact thing node ID (from get_all_states) |
 | `name` | `string` | no | Partial, case-insensitive name match |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `room` | `string` | no | Room name. Enough on its own when only one thing there fits; with name, picks between things that share it. |
 | `position` | `number` | no | Position 0–100 where 0 = fully closed, 100 = fully open |
 | `open` | `boolean` | no | true = fully open (100), false = fully closed (0). Overridden by position if both are given. |
 
@@ -222,7 +222,7 @@ Control curtains, blinds or shutters. Identify by id or name (partial, case-inse
 
 ### `control_spa` ✏️ (write)
 
-Control a spa or hot tub. Identify by id or name (partial, case-insensitive). Current status (water temperature, heater state etc.) is available via get_all_states. All control parameters are optional — only provided ones are sent.
+Control a spa or hot tub. Give room when it has one, or name (partial, case-insensitive), or id. Only the parameters given are sent.
 
 > **Requires hardware:** at least one item of type `heater`, `circulation pump`, `airjets` at this location.
 
@@ -232,7 +232,7 @@ Control a spa or hot tub. Identify by id or name (partial, case-insensitive). Cu
 |---|---|---|---|
 | `id` | `string` | no | Exact thing node ID (from get_all_states) |
 | `name` | `string` | no | Partial, case-insensitive name match |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `room` | `string` | no | Room name. Enough on its own when only one thing there fits; with name, picks between things that share it. |
 | `target_temp` | `number` | no | Desired water temperature in °C |
 | `heater` | `boolean` | no | true = turn heater on, false = turn off |
 | `pump` | `boolean` | no | true = turn circulation pump on, false = turn off |
@@ -246,7 +246,7 @@ Control a spa or hot tub. Identify by id or name (partial, case-insensitive). Cu
 
 ### `control_climate` ✏️ (write)
 
-Control a heat pump or AC unit. Identify by id or name (partial, case-insensitive). Current status is available via get_all_states. All parameters are optional — only provided ones are sent.
+Control a heat pump, AC or thermostat. Give room when it has one, or name (partial, case-insensitive), or id. Only the parameters given are sent.
 
 > **Requires hardware:** at least one item of type `target temperature`, `ac mode`, `fan mode`, `swing mode` at this location.
 
@@ -256,7 +256,7 @@ Control a heat pump or AC unit. Identify by id or name (partial, case-insensitiv
 |---|---|---|---|
 | `id` | `string` | no | Exact thing node ID (from get_all_states) |
 | `name` | `string` | no | Partial, case-insensitive name match |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `room` | `string` | no | Room name. Enough on its own when only one thing there fits; with name, picks between things that share it. |
 | `mode` | `off` \| `cool` \| `heat` \| `fan_only` \| `dry` \| `heat_cool` | no | HVAC mode |
 | `target_temp` | `number` | no | Target temperature in °C |
 | `fan_mode` | `auto` \| `diffuse` \| `low` \| `medium` \| `middle` \| `high` | no | Fan speed/mode |
@@ -300,7 +300,7 @@ Returns water leak sensor status, devices with low battery, and offline devices 
 
 ### `get_groups` 👁 (read)
 
-Returns the groups configured at this location, with their current value. A GROUP IS NOT A DEVICE: it is a named set of items drawn from several devices, and it has no items of its own — so it takes no item_id and does not appear in get_state. Its value is COMPUTED from its members by the function shown — latest, min, max, average, median, sum, range (highest minus lowest), any true, all true, any false, all false, count true, count false, percent true (0-100) — and members whose device is offline are left out, so a group value can change with nothing having been switched. Prefer a group over reading its members one by one whenever the user speaks about a set as one thing: "is anything on?", "how warm is it indoors?", "how many windows are open?". Use get_state instead when they mean one specific device. THE FUNCTION IS NOT FIXED: pass function to compute a different one from the same members on this call. That is the point — "any true" answers "is a lamp on?", "all true" answers "did the turn-them-on command work?", "count true" answers "how many are on?", over exactly the same group. It changes nothing: the configured function is what the group keeps reporting, and configured_function appears in the reply when the two differ. A function that does not apply to the members is REFUSED, not answered: asking a temperature group whether all its members are true comes back as an error naming what the members hold and listing suitable_functions — it does not come back as false. On a mixed group a function may cover only part of it (average over a light group uses the dimmers and ignores the on/off members); the reply then carries used alongside live, and a value computed from a minority of the members should be read as such. The default is derived from the group's ha_type, not configured by anyone: a temperature group reports its average, a light or switch group whether any member is true. A group whose ha_type implies no default has no standing value and no function field — pass function to read it, and members > 0 is what says it is worth asking. readable:true means the group has members that carry a state, so it can be read. controllable:true means control_group can command it. The two are independent: sensors contribute a value and take no commands, a switch may take commands and report nothing back. members is how many members carry a state, live how many are contributing right now — a gap between them means devices are offline. last_change is tracked per function, so it is this function's own: "all true" and "any true" over the same group change at different moments. source names the member the value came from, present only for latest, min and max where one member owns it — use it to answer "which room is coldest?" without reading every member. last_changed_by names the member that last moved the value, which is a different question and only the same one for latest. notes and tags say what the group actually covers, which the name usually does not ("All lights" does not tell you whether the outdoor lights are included) — read them before assuming, and use the tag filter to select the set you mean.
+Returns the groups at this location with their current value. A group is a named set of items from several devices, not a device: it has no item_id and is not in get_state. Use one when the user speaks of a set as one thing: "is any lamp on?", "how warm is it indoors?", "which room is coldest?". The value is computed from the members by function. Pass another function to compute it differently for this call: "count true" for how many are on, "all true" for whether all are, min for the coldest. One that does not fit the members is refused with suitable_functions. Members that are offline are left out: live against members shows how many. used appears when a function covered only part of the group. source names the member that owns a latest, min or max. controllable says whether control_group can command it. Read notes and tags for what the group covers; the name may not say.
 
 **Parameters**
 
@@ -320,7 +320,7 @@ Returns the groups configured at this location, with their current value. A GROU
 
 ### `control_group` ✏️ (write)
 
-Sends one command to every member of a group that can accept one — one call instead of one per device. Use get_groups to find groups and see which are controllable. COMMANDING A GROUP COMMANDS ITS MEMBERS. The group's own value is derived and is never written: it follows from what the members report back afterwards, so read it again rather than assuming the command set it. Members that only report (sensors) are skipped, so the number of members commanded can be lower than the member count in get_groups. Members are paced by the group's rate limit, so a large group takes a moment to finish. The value must suit the group's ha_type: on/off (or true/false) for a light or switch group, 0-100 for a dimmer or cover group, a number for a setpoint group. Groups of a structured type (e.g. colour) take whatever value that type expects, so the parameter is deliberately untyped. RETURNS { ok, group_id, name, value, commanded, skipped, delivery }: commanded is how many members the command was queued to, skipped how many were passed over because they only report or could not be resolved. There is NO per-member success or failure — commands are fire-and-forget onto the event bus and paced by the rate limit, so most members have not been sent yet when the call returns. A non-zero commanded means the command was accepted and queued, not that any device has acted on it. To confirm the effect, read the group again with get_groups; do not treat the reply as confirmation and do not re-send on the assumption that nothing happened. To control a single device instead, use set_light or control_device.
+Send one command to every member of a group that takes commands, e.g. all lamps in the house. For a room's lamps use set_light with room. value must suit the group: on/off for lights and switches, 0-100 for dimmers and covers, a number for setpoints. The members are commanded one after another at the group's own pace. commanded in the answer is how many were queued, not confirmed: read the group with get_groups if the user asks whether it worked, and do not send it again.
 
 **Parameters**
 
@@ -338,7 +338,7 @@ Sends one command to every member of a group that can accept one — one call in
 
 ### `set_light` ✏️ (write)
 
-Control a specific light or lamp. Identify the device by id OR name. name supports partial, case-insensitive match against the thing name OR against item labels (the label field in get_all_states items). Labels are friendly names assigned per-device, e.g. a double switch named "Kitchen Double Switch" may have items labelled "Kitchen Ceiling Light" and "Kitchen Counter Light" — searching "counter" will target only that relay. You can turn it on/off and/or set brightness/color_temp/color in one call.
+Turn lights on or off, or set brightness or colour. Give room alone for every light in it (a list for several rooms), room and name for one lamp, or name alone when only one lamp has it. Call it directly; no lookup is needed first. Several settings can go in one call. name is a partial, case-insensitive match on the lamp's name, or on the label of one channel of a double switch. A name several lamps share is refused with the candidates, and nothing is sent. The answer lists what was sent, which lamps are offline and what a lamp could not do.
 
 > **Requires hardware:** at least one item of type `light`, `dimmer` at this location, or one declared `light`.
 
@@ -346,9 +346,9 @@ Control a specific light or lamp. Identify the device by id OR name. name suppor
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `id` | `string` | no | Exact thing node ID (from get_all_states). Takes priority over name. |
-| `name` | `string` | no | Partial, case-insensitive name match (e.g. "office" matches "Office Spotlights"). |
-| `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
+| `id` | `string` | no | Exact thing node ID. Takes priority over name and room. |
+| `name` | `string` | no | Lamp name or channel label, partial match. "Kontor Taklampa" is accepted too. |
+| `room` | `string` \| `array` | no | Room name, or a list of them. Alone it means every light there; with name, the matching lamps there. |
 | `on` | `boolean` | no | true = turn on, false = turn off |
 | `brightness` | `number` | no | Brightness 0–100 (percent) |
 | `color_temp` | `number` | no | Color temperature in Kelvin (e.g. 2700 = warm white, 4000 = neutral, 6500 = cool wide) |

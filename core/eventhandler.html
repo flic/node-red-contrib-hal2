@@ -126,6 +126,16 @@
                         header matches the MCP server URL above, so several handlers can share the same
                         paths on one Node-RED instance. Leave off unless you need that.</small>
                 </div>
+                <div class="form-row" style="margin-left:150px;">
+                    <input type="checkbox" id="node-config-input-mcpLoadUpfront" style="width:23px; margin:0">
+                    <label for="node-config-input-mcpLoadUpfront" style="margin:0; width:auto;"> Load the everyday control tools upfront</label>
+                </div>
+                <div class="form-tips" style="margin-left:150px; margin-bottom:8px;">
+                    <small>Off by default. Marks <code>set_light</code>, <code>activate_scene</code>,
+                        <code>control_cover</code>, <code>control_fan</code> and <code>get_state</code> so that a
+                        client which searches for tools when it needs them, such as Claude Code, has these from
+                        the start. With several houses, turn it on for the one you control most.</small>
+                </div>
 
                 <hr style="margin:12px 0">
 
@@ -384,6 +394,7 @@
             mcpServerUrl:      { value: '' },
             httpPathPrefix:    { value: '' },
             mcpFilterHost:     { value: false },
+            mcpLoadUpfront:    { value: false },
             pocketidUrl:       { value: '' },
             mcpExtraScopes:    { value: '' },
             mcpAudience:       { value: '' },
@@ -989,6 +1000,7 @@
             var node = this;
             node.mcpEnabled        = $('#node-config-input-mcpEnabled').is(':checked');
             node.mcpFilterHost     = $('#node-config-input-mcpFilterHost').is(':checked');
+            node.mcpLoadUpfront    = $('#node-config-input-mcpLoadUpfront').is(':checked');
 
             node.groups = [];
             $("#node-config-eh-groups-list-items")

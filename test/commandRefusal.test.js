@@ -45,7 +45,8 @@ describe('control_* tools refuse instead of reporting an empty success', functio
             const block = handlerBlock(tool);
 
             it('guards its success answer on having written something', function () {
-                assert.ok(/if \(!results\.some\(r => r\.commands\.length\)\)/.test(block),
+                // set_light answers with what it sent; the others with a list of commands per thing.
+                assert.ok(/if \(!results\.some\(r => r\.commands\.length\)\)|if \(!out\.sent\.length\)/.test(block),
                     `${tool} can still answer success with an empty command list`);
                 assert.ok(block.includes('nothingToCommand('),
                     `${tool} does not build a refusal`);

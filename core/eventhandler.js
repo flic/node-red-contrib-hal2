@@ -11,7 +11,8 @@ const { validateArgs, withoutNulls, unsupportedKeywords, invalidPatterns } = req
 const {
     MCP_TOOLS, toolClass,
     TOOL_HARDWARE_REQUIREMENTS, expandHaTypeFilter, deriveCategories,
-    itemMatchesHaTypeFilter, lightTargets, writesOnOff, takesLightCommand, resolveLights, nothingToCommand, itemSatisfies, fanValue, presenceIdentity, resolveByName, projectDevices
+    itemMatchesHaTypeFilter, takesLightCommand, resolveLights, lightCommands, asksLightFor, unknownRoom, roomsOf, roomState,
+    serverInstructions, describeForHouse, markUpfront, nothingToCommand, itemSatisfies, fanValue, presenceIdentity, resolveByName, projectDevices
 } = require('./mcp-tools');
 const { createToolGate, requiredScopeChallenge,
         advertisedScopes, visibleTools,
@@ -1128,19 +1129,25 @@ module.exports = function(RED) {
                         // this a model can only find them by reading a description closely
                         // enough to call get_groups. Filtered by the same ha_type/tag as the
                         // devices, or a filtered call would answer with unfiltered groups.
-                        const groups = listGroups({ ha_type: args.ha_type, tag: args.tag });
+                        // Not in an answer about one room: a group spans the house, and they were most
+                        // of what such an answer weighed.
+                        const groups = args.room ? [] : listGroups({ ha_type: args.ha_type, tag: args.tag });
                         if (groups.length) result.groups = groups;
                         if (config.locationName) result.location = config.locationName;
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify(result, null, 2));
+                        return toolOk(JSON.stringify(result));
                     }
 
                     // get_state
                     if (toolName === 'get_state') {
-                        if (!args.id && !args.name) {
-                            return toolOk(JSON.stringify({ error: 'Provide id or name' }));
-                        }
                         const all = getAllStates();
+                        if (!args.id && !args.name) {
+                            if (!args.room) { return toolOk(JSON.stringify({ error: 'Provide id, name or room' })); }
+                            const there = all.filter(d => String(d.room || '').toLowerCase() === String(args.room).toLowerCase());
+                            return toolOk(JSON.stringify(there.length
+                                ? { room: there[0].room, devices: roomState(there) }
+                                : unknownRoom([args.room], roomsOf(all))));
+                        }
                         // Several matches is not a coin toss: say which ones, with their rooms, and
                         // let the caller pick — the same refusal every name-addressed tool gives.
                         const hit = resolveByName(all, args);
@@ -1166,9 +1173,9 @@ module.exports = function(RED) {
                                 id   : device.id,
                                 name : device.name,
                                 ...item
-                            }, null, 2));
+                            }));
                         }
-                        return toolOk(JSON.stringify(device, null, 2));
+                        return toolOk(JSON.stringify(device));
                     }
 
                     // get_groups
@@ -1187,12 +1194,12 @@ module.exports = function(RED) {
                         if (groups.length && refusals.length === groups.length) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
                             return toolOk(JSON.stringify(groups.length === 1 ? groups[0]
-                                : { error: 'No matching group can answer "' + args.function + '"', groups }, null, 2));
+                                : { error: 'No matching group can answer "' + args.function + '"', groups }));
                         }
                         const result = { total: groups.length, groups };
                         if (config.locationName) result.location = config.locationName;
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify(result, null, 2));
+                        return toolOk(JSON.stringify(result));
                     }
 
                     // get_presence
@@ -1257,6 +1264,11 @@ module.exports = function(RED) {
                     return undefined;
         }
 
+        // Which things a tool can act on, by the same rule that decides whether it is offered at all.
+        const canControl = toolName => d => d.items.some(i => itemSatisfies(i, TOOL_HARDWARE_REQUIREMENTS[toolName]));
+        // How a refusal lists a thing the caller could have meant.
+        const placed = d => Object.assign({ id: d.id, name: d.name }, d.room ? { room: d.room } : {});
+
         async function dispatchControlTools(toolName, args, claims, opts) {
                     // control_fan
                     if (toolName === 'control_fan') {
@@ -1264,7 +1276,8 @@ module.exports = function(RED) {
                         // One resolver for every tool that takes a name: an id, or a name narrowed
                         // by room, and a refusal when several match and nothing settles it. Fanning
                         // the command out to all of them is what made a short name unsafe.
-                        const found = resolveByName(allStates, args);
+                        const accepts = canControl('control_fan');
+                        const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
                             return toolOk(JSON.stringify(found.error));
@@ -1273,7 +1286,7 @@ module.exports = function(RED) {
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching fan found', available: allStates.map(d => ({ id: d.id, name: d.name })) }));
+                            return toolOk(JSON.stringify({ error: 'No matching fan found', available: allStates.filter(accepts).map(placed) }));
                         }
 
                         if (args.speed === undefined) {
@@ -1361,7 +1374,8 @@ module.exports = function(RED) {
                         // One resolver for every tool that takes a name: an id, or a name narrowed
                         // by room, and a refusal when several match and nothing settles it. Fanning
                         // the command out to all of them is what made a short name unsafe.
-                        const found = resolveByName(allStates, args);
+                        const accepts = canControl('control_cover');
+                        const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
                             return toolOk(JSON.stringify(found.error));
@@ -1370,7 +1384,7 @@ module.exports = function(RED) {
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching cover found', available: allStates.map(d => ({ id: d.id, name: d.name })) }));
+                            return toolOk(JSON.stringify({ error: 'No matching cover found', available: allStates.filter(accepts).map(placed) }));
                         }
 
                         // Resolve target position
@@ -1413,7 +1427,8 @@ module.exports = function(RED) {
                         // One resolver for every tool that takes a name: an id, or a name narrowed
                         // by room, and a refusal when several match and nothing settles it. Fanning
                         // the command out to all of them is what made a short name unsafe.
-                        const found = resolveByName(allStates, args);
+                        const accepts = canControl('control_spa');
+                        const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
                             return toolOk(JSON.stringify(found.error));
@@ -1422,7 +1437,7 @@ module.exports = function(RED) {
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching spa found', available: allStates.map(d => ({ id: d.id, name: d.name })) }));
+                            return toolOk(JSON.stringify({ error: 'No matching spa found', available: allStates.filter(accepts).map(placed) }));
                         }
 
                         const results = [];
@@ -1466,7 +1481,8 @@ module.exports = function(RED) {
                         // One resolver for every tool that takes a name: an id, or a name narrowed
                         // by room, and a refusal when several match and nothing settles it. Fanning
                         // the command out to all of them is what made a short name unsafe.
-                        const found = resolveByName(allStates, args);
+                        const accepts = canControl('control_climate');
+                        const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
                             return toolOk(JSON.stringify(found.error));
@@ -1475,7 +1491,7 @@ module.exports = function(RED) {
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching climate device found', available: allStates.map(d => ({ id: d.id, name: d.name })) }));
+                            return toolOk(JSON.stringify({ error: 'No matching climate device found', available: allStates.filter(accepts).map(placed) }));
                         }
 
                         const results = [];
@@ -1612,13 +1628,17 @@ module.exports = function(RED) {
                     if (toolName === 'set_light' || toolName === 'control_light') {
                         node.debug('set_light called, args=' + JSON.stringify(args));
 
+                        if (!asksLightFor(args)) {
+                            return toolOk(JSON.stringify({ error: 'Say what to do: on, brightness, color_temp or color' }));
+                        }
+
                         // Use getAllStates() so search is consistent with what Claude sees
                         const allStates = getAllStates();
 
                         // matched = array of { device, items } where items may be one labelled channel
                         const found = resolveLights(allStates, args);
                         if (found.error) {
-                            node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
+                            node.status({ fill: 'red', shape: 'dot', text: found.error.error === 'ambiguous_name' ? 'ambiguous' : 'error' });
                             return toolOk(JSON.stringify(found.error));
                         }
                         const matched = found.matches;
@@ -1627,51 +1647,37 @@ module.exports = function(RED) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
                             const available = allStates.filter(d => d.items.some(takesLightCommand)).map(d => {
                                 const labels = d.items.filter(i => i.label).map(i => i.label);
-                                return Object.assign({ id: d.id, name: d.name }, d.room ? { room: d.room } : {},
-                                    labels.length ? { labels } : {});
+                                return Object.assign(placed(d), labels.length ? { labels } : {});
                             });
                             return toolOk(JSON.stringify({ error: 'No matching light found', available }));
                         }
 
-                        const results = [];
+                        const out = { sent: [], offline: [], skipped: [] };
                         for (const { device, items } of matched) {
-                            const targets = lightTargets(items);
-                            const sent = [];
-                            for (const itm of targets) {
-                                const ht = (itm.ha_type || '').toLowerCase();
-                                if (writesOnOff(itm) && args.on !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.on);
-                                    sent.push({ item_id: itm.item_id, item_name: itm.item_name, label: itm.label, value: args.on });
-                                }
-                                if (ht === 'dimmer' && args.brightness !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.brightness);
-                                    sent.push({ item_id: itm.item_id, item_name: itm.item_name, label: itm.label, value: args.brightness });
-                                }
-                                if (ht === 'color temperature' && args.color_temp !== undefined) {
-                                    // Convert Kelvin → percent, 100% = warmest (2700K), 0% = coolest (6500K)
-                                    const CT_MIN = 2700, CT_MAX = 6500;
-                                    const ctPct = Math.round(Math.max(0, Math.min(100,
-                                        (CT_MAX - args.color_temp) / (CT_MAX - CT_MIN) * 100
-                                    )));
-                                    node.publishCommand(device.id, itm.item_id, ctPct);
-                                    sent.push({ item_id: itm.item_id, item_name: itm.item_name, label: itm.label, value: ctPct, kelvin: args.color_temp });
-                                }
-                                if (ht === 'color' && args.color !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.color);
-                                    sent.push({ item_id: itm.item_id, item_name: itm.item_name, label: itm.label, value: args.color });
-                                }
+                            const who = Object.assign(device.room ? { room: device.room } : {}, { name: device.name });
+                            const { commands, did, lacks } = lightCommands(items, args);
+                            for (const c of commands) { node.publishCommand(device.id, c.item_id, c.value); }
+                            // One channel of a double switch: say which, the thing's name does not.
+                            const label = items.length < device.items.length ? { label: items.map(i => i.label).join(', ') } : {};
+                            if (commands.length) { out.sent.push(Object.assign({}, who, label, did)); }
+                            if (commands.length && !device.alive) { out.offline.push(who); }
+                            if (lacks.length) {
+                                out.skipped.push(Object.assign({}, who, label,
+                                    { reason: items.some(takesLightCommand) ? 'no ' + lacks.join(', no ') : 'not classed as a light' }));
                             }
-                            results.push({ id: device.id, name: device.name, commands: sent });
                         }
 
-                        if (!results.some(r => r.commands.length)) {
+                        if (!out.sent.length) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
                             return toolOk(JSON.stringify(nothingToCommand(matched.map(m => m.device),
                                 'An on/off command needs an item that is a light: ha_type "light", or "switch" with device_class "light" — a switch with no device_class could be driving anything and is not written. Set the device class on the Thing, or use control_device to command the item directly.')));
                         }
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ success: true, results }));
+                        if (!out.offline.length) { delete out.offline; }
+                        if (!out.skipped.length) { delete out.skipped; }
+                        out.note = 'Sent, not confirmed by the lamps.';
+                        return toolOk(JSON.stringify(out));
                     }
                     return undefined;
         }
@@ -1915,12 +1921,28 @@ module.exports = function(RED) {
                             });
                             result.lookback_days = days;
                             node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                            return toolOk(JSON.stringify(result, null, 2));
+                            return toolOk(JSON.stringify(result));
                         } catch (e) {
                             return toolOk(JSON.stringify({ error: 'Pattern analysis failed: ' + e.message }));
                         }
                     }
                     return undefined;
+        }
+
+        // The built-in tools as this house offers them: those it has something for, with its rooms,
+        // scenes and groups named, and the everyday ones marked when the node says so.
+        function houseTools() {
+            const states = getAllStates();
+            const house = {
+                rooms  : Object.fromEntries([['set_light', d => d.items.some(takesLightCommand)],
+                    ['control_cover', canControl('control_cover')], ['control_fan', canControl('control_fan')]]
+                    .map(([name, able]) => [name, roomsOf(states.filter(able))])),
+                scenes : states.filter(canControl('activate_scene')).map(d => d.name).sort((a, b) => a.localeCompare(b)),
+                groups : ((typeof node.getGroups === 'function') ? node.getGroups() : [])
+                    .filter(g => g.commandMembers > 0).map(g => g.name).sort((a, b) => a.localeCompare(b))
+            };
+            const tools = MCP_TOOLS.filter(t => !getNotConfiguredError(t.name)).map(t => describeForHouse(t, house));
+            return config.mcpLoadUpfront ? tools.map(markUpfront) : tools;
         }
 
         // What this endpoint offers, in the shape tools/list uses: the built-in catalogue plus
@@ -1937,7 +1959,7 @@ module.exports = function(RED) {
             if (!(opts && opts.meta)) {
                 return MCP_TOOLS.concat(flowTools);
             }
-            const builtin = MCP_TOOLS.filter(t => !getNotConfiguredError(t.name))
+            const builtin = houseTools()
                 .map(t => Object.assign({}, t, { readOnly: toolClass(t.name) === 'read', openWorld: false }));
             return builtin.concat(flowTools.map(t => Object.assign({}, t, { readOnly: t.annotations.readOnlyHint })));
         };
@@ -2076,15 +2098,7 @@ module.exports = function(RED) {
                         protocolVersion : '2024-11-05',
                         capabilities    : { tools: {} },
                         serverInfo      : { name: mcpServerName, version: '1.0.0' },
-                        instructions    : (config.locationName ? 'This MCP server controls devices at location: ' + config.locationName + '. ' : '') +
-                                          'Always call the appropriate tool to fetch live data — never rely on ' +
-                                          'previously seen results. Device states, presence, sensor values and ' +
-                                          'scene status can change at any time. When in doubt, call get_all_states ' +
-                                          'or the relevant tool again before answering. ' +
-                                          'Available tools: ' + [
-                                              ...MCP_TOOLS.filter(t => !getNotConfiguredError(t.name) && gate.allows(t.name)).map(t => t.name),
-                                              ...Object.entries(node.mcpRegisteredTools).filter(([, t]) => gate.allowsEntry(t)).map(([n]) => n)
-                                          ].join(', ') + '.'
+                        instructions    : serverInstructions(config.locationName)
                     });
                 }
 
@@ -2096,7 +2110,7 @@ module.exports = function(RED) {
                 if (method === 'tools/list') {
                     // Filtered rather than listed-then-refused: a tool the caller cannot use
                     // should not appear, or the model wastes turns discovering it is barred.
-                    const tools = MCP_TOOLS.filter(t => !getNotConfiguredError(t.name) && gate.allows(t.name));
+                    const tools = houseTools().filter(t => gate.allows(t.name));
                     for (const [name, t] of Object.entries(node.mcpRegisteredTools)) {
                         if (!gate.allowsEntry(t)) { continue; }
                         const s = t.schema;

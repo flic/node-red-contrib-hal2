@@ -14,12 +14,15 @@ const TYPES = {
     dimmable: [{ id: 'on', name: 'On', haType: 'light' }, { id: 'dim', name: 'Brightness', haType: 'dimmer' }],
     relay   : [{ id: 'on', name: 'On', haType: 'switch' }],
     dual    : [{ id: 'on1', name: 'On1', haType: 'switch' }, { id: 'on2', name: 'On2', haType: 'switch' }],
+    fan     : [{ id: 'speed', name: 'Speed', haType: 'fan' }],
+    cover   : [{ id: 'pos', name: 'Position', haType: 'cover' }],
     scene   : [{ id: 'active', name: 'Active', haType: 'scene' }]
 };
 
 // things: [{ id, name, room, type, classes: { itemId: class }, labels: { itemName: label } }]
 function makeHandler(things, config) {
     const nodes = {};
+    const routes = {};
     let construct = null;
     const RED = {
         nodes: {
@@ -40,7 +43,7 @@ function makeHandler(things, config) {
         events: new EventEmitter(),
         util: { generateId: () => 'id', cloneMessage: m => JSON.parse(JSON.stringify(m)) },
         settings: {},
-        httpNode: { get() {}, post() {}, use() {} },
+        httpNode: { get() {}, use() {}, post: (p, ...stack) => { routes[p] = stack[stack.length - 1]; } },
         httpAdmin: { get() {}, post() {}, delete() {}, use() {} },
         auth: { needsPermission: () => (() => {}) },
         library: { register() {} }
@@ -49,15 +52,15 @@ function makeHandler(things, config) {
     require(HANDLER)(RED);
 
     const rooms = [...new Set(things.map(t => t.room).filter(Boolean))].map(name => ({ id: 'room-' + name, name }));
-    const handler = {};
-    construct.call(handler, Object.assign({ id: 'eh1', name: 'EH', heartbeat: 0, maxlisteners: 0, rooms }, config));
+    const handler = { credentials: { localDebugToken: 'debug' } };
+    construct.call(handler, Object.assign({ id: 'eh1', name: 'EH', heartbeat: 0, maxlisteners: 0, rooms, mcpEnabled: true }, config));
     nodes.eh1 = handler;
 
     const sent = [];
     for (const t of things) {
         nodes[t.id] = {
             id: t.id, type: 'hal2Thing', name: t.name, room: t.room ? 'room-' + t.room : '',
-            eventHandler: handler, state: {}, last_change: {}, alive: true,
+            eventHandler: handler, state: t.state || {}, last_change: {}, alive: true,
             // A label is an attribute named after the item it labels.
             thingType: {
                 id: 'tt-' + t.type, name: t.type, items: TYPES[t.type],
@@ -70,6 +73,17 @@ function makeHandler(things, config) {
     }
     return {
         sent,
+        // Groups are wired from the Things' memberships at flows:started; given ready-made here.
+        groups: list => { handler.getGroups = () => list; },
+        listTools: opts => handler.listTools(opts),
+        // One request on the MCP route, past the debug token, as a client over HTTP makes it.
+        rpc: (method, params) => new Promise((resolve, reject) => {
+            const res = { set() { return res; }, status() { return res; }, json: resolve, send: resolve, end: resolve };
+            Promise.resolve(routes['/mcp']({
+                body: { jsonrpc: '2.0', id: 1, method, params }, headers: { authorization: 'Bearer debug' }, query: {}
+            }, res)).catch(reject);
+        }),
+        raw: async (tool, args) => (await handler.callTool(tool, args)).text,
         // Stops the handler's timers, which otherwise keep mocha running after the last test.
         close: () => handler.emit('close'),
         call: async (tool, args) => JSON.parse((await handler.callTool(tool, args)).text)
@@ -98,7 +112,8 @@ describe('set_light reaches the lamp that was asked for', function () {
     it('follows the room when several lamps share a name', async function () {
         const out = await house.call('set_light', { name: 'Taklampa', room: 'Kök', on: false });
         assert.deepStrictEqual(house.sent, [['kok-tak', 'on', false]]);
-        assert.strictEqual(out.success, true);
+        assert.deepStrictEqual(out.sent, [{ room: 'Kök', name: 'Taklampa', on: false }]);
+        assert.ok(/not confirmed/i.test(out.note));
     });
 
     it('refuses a name several lamps answer to, and sends nothing', async function () {
@@ -184,5 +199,265 @@ describe('activate_scene', function () {
             assert.deepStrictEqual(out.available.map(a => a.id), ['natt', 'helg', 'helg-imorgon']);
         }
         assert.deepStrictEqual(house.sent, []);
+    });
+});
+
+// A kitchen where the lamps can do different things, which is what a whole room is.
+const ROOMS = HOUSE.concat([
+    { id: 'kok-iris',  name: 'Iris',       room: 'Kök', type: 'dimmable' },
+    { id: 'kok-strip', name: 'Lightstrip', room: 'Kök', type: 'dimmable', state: { 1: false } },   // offline
+    { id: 'var-play1', name: 'Play 1', room: 'Vardagsrum', type: 'dimmable' },
+    { id: 'var-play2', name: 'Play 2', room: 'Vardagsrum', type: 'dimmable' },
+    { id: 'ute-dubbel', name: 'Dubbelbrytare', room: 'Ute', type: 'dual', classes: { on1: 'light', on2: 'outlet' } },
+    { id: 'kok-gardin', name: 'Gardin', room: 'Kök', type: 'cover' },
+    { id: 'var-gardin', name: 'Gardin', room: 'Vardagsrum', type: 'cover' },
+    { id: 'sov-flakt', name: 'Takfläkt', room: 'Sovrum', type: 'fan' },
+    { id: 'maja-flakt1', name: 'Fläkt', room: 'Maja', type: 'relay', classes: { on: 'fan' } },
+    { id: 'maja-flakt2', name: 'Bordsfläkt', room: 'Maja', type: 'relay', classes: { on: 'fan' } }
+]);
+
+describe('set_light takes a room', function () {
+    let house;
+    beforeEach(function () { house = makeHandler(ROOMS); });
+    afterEach(function () { house.close(); });
+    const ids = () => house.sent.map(s => s[0]);
+
+    it('switches every light in it, and nothing that is not one', async function () {
+        const out = await house.call('set_light', { room: 'kök', on: false });
+        assert.deepStrictEqual(house.sent,
+            [['kok-tak', 'on', false], ['kok-iris', 'on', false], ['kok-strip', 'on', false]]);
+        assert.deepStrictEqual(out.sent.map(x => x.name), ['Taklampa', 'Iris', 'Lightstrip']);
+    });
+
+    it('says which lamps are offline, and commands them all the same', async function () {
+        const out = await house.call('set_light', { room: 'Kök', on: false });
+        assert.deepStrictEqual(out.offline, [{ room: 'Kök', name: 'Lightstrip' }]);
+        assert.ok(ids().includes('kok-strip'));
+    });
+
+    it('takes several rooms', async function () {
+        await house.call('set_light', { room: ['Hall', 'Sovrum'], on: true });
+        assert.deepStrictEqual(house.sent, [['hall-dubbel', 'on1', true], ['hall-dubbel', 'on2', true], ['sov-tak', 'on', true]]);
+    });
+
+    it('sends nothing when one of the rooms does not exist, and names those that do', async function () {
+        const out = await house.call('set_light', { room: ['Kök', 'Halen'], on: false });
+        assert.strictEqual(out.error, 'unknown_room');
+        assert.ok(out.message.includes('Halen') && !out.message.includes('Kök'));
+        assert.deepStrictEqual(out.rooms, ['Hall', 'Kök', 'Maja', 'Sovrum', 'Ute', 'Vardagsrum']);
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('takes every match in the room when a name is given too', async function () {
+        await house.call('set_light', { room: 'Vardagsrum', name: 'Play', on: true });
+        assert.deepStrictEqual(ids(), ['var-play1', 'var-play2']);
+    });
+
+    it('takes a name in several rooms, and sends nothing if one of them lacks it', async function () {
+        await house.call('set_light', { room: ['Kök', 'Sovrum'], name: 'Taklampa', on: true });
+        assert.deepStrictEqual(ids(), ['kok-tak', 'sov-tak']);
+        house.sent.length = 0;
+        const out = await house.call('set_light', { room: ['Kök', 'Hall'], name: 'Taklampa', on: true });
+        assert.strictEqual(out.error, 'No matching light found');
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('commands a room once, however often it is named', async function () {
+        await house.call('set_light', { room: ['Hall', 'hall'], on: true });
+        assert.strictEqual(house.sent.length, 2);
+    });
+
+    it('says which of several rooms has a lamp nobody has classed', async function () {
+        const out = await house.call('set_light', { room: ['Kök', 'Kontor'], name: 'Taklampa', on: true });
+        assert.deepStrictEqual(ids(), ['kok-tak']);
+        assert.deepStrictEqual(out.skipped, [{ room: 'Kontor', name: 'Taklampa', reason: 'not classed as a light' }]);
+    });
+
+    it('dims what can be dimmed and says what could not', async function () {
+        const out = await house.call('set_light', { room: 'Kök', brightness: 30 });
+        assert.deepStrictEqual(house.sent, [['kok-iris', 'dim', 30], ['kok-strip', 'dim', 30]]);
+        assert.deepStrictEqual(out.skipped, [{ room: 'Kök', name: 'Taklampa', reason: 'no brightness' }]);
+    });
+
+    it('leaves the outlet beside the lamp alone', async function () {
+        await house.call('set_light', { room: 'Ute', on: false });
+        assert.deepStrictEqual(house.sent, [['ute-dubbel', 'on1', false]]);
+    });
+
+    it('never reads an empty call as the whole house', async function () {
+        for (const args of [{ on: false }, { room: [], on: false }, { room: '', on: false }, { name: '', on: false }]) {
+            const out = await house.call('set_light', args);
+            assert.ok(out.error, JSON.stringify(args));
+        }
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('asks what to do when only told where', async function () {
+        const out = await house.call('set_light', { room: 'Kök' });
+        assert.ok(/on, brightness, color_temp or color/.test(out.error));
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('accepts one room or a list over MCP', async function () {
+        for (const room of ['Hall', ['Hall', 'Kök']]) {
+            const out = await house.rpc('tools/call', { name: 'set_light', arguments: { room, on: true } });
+            assert.ok(!out.result.isError, JSON.stringify(out));
+        }
+        const bad = await house.rpc('tools/call', { name: 'set_light', arguments: { room: [7], on: true } });
+        assert.strictEqual(bad.result.isError, true);
+    });
+});
+
+describe('a room is enough for the other tools too', function () {
+    let house;
+    beforeEach(function () { house = makeHandler(ROOMS); });
+    afterEach(function () { house.close(); });
+
+    it('finds the one cover or fan in it', async function () {
+        await house.call('control_cover', { room: 'Kök', open: false });
+        await house.call('control_fan', { room: 'Sovrum', speed: 0 });
+        assert.deepStrictEqual(house.sent, [['kok-gardin', 'pos', 0], ['sov-flakt', 'speed', 0]]);
+    });
+
+    it('refuses when there are several', async function () {
+        const out = await house.call('control_fan', { room: 'Maja', speed: 1 });
+        assert.strictEqual(out.error, 'ambiguous_name');
+        assert.deepStrictEqual(out.matches.map(m => m.id), ['maja-flakt1', 'maja-flakt2']);
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('counts only what the tool can control as a match', async function () {
+        await house.call('control_fan', { name: 'tak', speed: 2 });
+        assert.deepStrictEqual(house.sent, [['sov-flakt', 'speed', 2]], 'Taklampa is not a fan');
+    });
+
+    it('lists only what it could have controlled when nothing matches', async function () {
+        const out = await house.call('control_cover', { room: 'Hall', open: true });
+        assert.strictEqual(out.error, 'No matching cover found');
+        assert.deepStrictEqual(out.available.map(a => a.room), ['Kök', 'Vardagsrum']);
+    });
+
+    it('still explains a thing it found but cannot control', async function () {
+        const out = await house.call('control_cover', { name: 'Iris', open: true });
+        assert.strictEqual(out.error, 'nothing_to_command');
+    });
+
+    it('needs a name, an id or a room', async function () {
+        const out = await house.call('control_cover', { open: true });
+        assert.strictEqual(out.error, 'No matching cover found');
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('reads a whole room in short form', async function () {
+        const out = await house.call('get_state', { room: 'Sovrum' });
+        assert.strictEqual(out.room, 'Sovrum');
+        assert.deepStrictEqual(out.devices, [
+            { id: 'sov-tak', name: 'Taklampa', alive: true, state: { On: 'no value' } },
+            { id: 'sov-flakt', name: 'Takfläkt', alive: true, state: { Speed: 'no value' } }
+        ]);
+        assert.strictEqual((await house.call('get_state', { room: 'Halen' })).error, 'unknown_room');
+    });
+});
+
+describe('answers carry no more than they need', function () {
+    let house;
+    beforeEach(function () {
+        house = makeHandler(ROOMS);
+        house.groups([{ id: 'g1', name: 'Alla lampor', haType: 'light', stateMembers: 3, commandMembers: 3 }]);
+    });
+    afterEach(function () { house.close(); });
+
+    it('has no indentation', async function () {
+        for (const [tool, args] of [['get_all_states', {}], ['get_all_states', { fields: 'full' }], ['get_groups', {}],
+            ['get_state', { id: 'kok-iris' }], ['get_state', { id: 'kok-iris', item_id: 'on' }], ['get_state', { room: 'Kök' }]]) {
+            assert.ok(!(await house.raw(tool, args)).includes('\n'), tool + ' ' + JSON.stringify(args));
+        }
+    });
+
+    it('leaves the groups of the whole house out of an answer about one room', async function () {
+        assert.strictEqual((await house.call('get_all_states', {})).groups.length, 1);
+        assert.ok(!('groups' in await house.call('get_all_states', { room: 'Kök' })));
+    });
+
+    it('tells a lamp from a coffee machine in the item index', async function () {
+        const out = await house.call('get_all_states', { fields: 'items', room: 'Kök' });
+        const item = id => out.devices.find(d => d.id === id).items[0];
+        assert.strictEqual(item('kok-kaffe').device_class, 'appliance');
+        assert.ok(!('device_class' in item('kok-iris')));
+    });
+
+    it('does not send the model off to look things up first', async function () {
+        const { result } = await house.rpc('initialize', {});
+        assert.ok(!/when in doubt/i.test(result.instructions));
+        assert.ok(!/available tools/i.test(result.instructions));
+        assert.ok(/no lookup/i.test(result.instructions));
+    });
+});
+
+describe('what tools/list says about this house', function () {
+    let house;
+    afterEach(function () { house.close(); });
+    const listed = async () => (await house.rpc('tools/list', {})).result.tools;
+    const text = (tools, name) => tools.find(t => t.name === name).description;
+
+    it('names the rooms with lights, in order, and the scenes', async function () {
+        house = makeHandler(ROOMS);
+        const tools = await listed();
+        assert.ok(text(tools, 'set_light').includes('Rooms with lights: Hall, Kök, Maja, Sovrum, Ute, Vardagsrum.'));
+        assert.ok(text(tools, 'control_cover').includes('Rooms with covers: Kök, Vardagsrum.'));
+        assert.ok(text(tools, 'activate_scene').includes('Scen helgdag, Scen helgdag i morgon, Scen Natt'));
+        assert.deepStrictEqual(house.listTools({ meta: true }).map(t => [t.name, t.description]),
+            tools.map(t => [t.name, t.description]), 'an agent in this Node-RED sees the same');
+    });
+
+    it('names the groups that take commands', async function () {
+        house = makeHandler(ROOMS);
+        house.groups([{ id: 'g1', name: 'Alla lampor', stateMembers: 3, commandMembers: 3 },
+            { id: 'g2', name: 'Temperatur inne', stateMembers: 4, commandMembers: 0 }]);
+        assert.ok(text(await listed(), 'control_group').endsWith('Groups: Alla lampor.'));
+    });
+
+    it('leaves the catalog itself alone', async function () {
+        const { MCP_TOOLS } = require('../core/mcp-tools');
+        const before = JSON.stringify(MCP_TOOLS);
+        house = makeHandler(ROOMS, { mcpLoadUpfront: true });
+        await listed();
+        assert.strictEqual(JSON.stringify(MCP_TOOLS), before);
+    });
+
+    it('marks the everyday tools when asked to, and only then', async function () {
+        house = makeHandler(ROOMS);
+        assert.ok((await listed()).every(t => !('_meta' in t)));
+        house.close();
+        house = makeHandler(ROOMS, { mcpLoadUpfront: true });
+        const marked = tools => tools.filter(t => t._meta && t._meta['anthropic/alwaysLoad'] === true).map(t => t.name).sort();
+        const want = ['activate_scene', 'control_cover', 'control_fan', 'get_state', 'set_light'];
+        assert.deepStrictEqual(marked(await listed()), want);
+        assert.deepStrictEqual(marked(house.listTools({ meta: true })), want);
+    });
+});
+
+describe('describeForHouse', function () {
+    const { describeForHouse, MCP_TOOLS } = require('../core/mcp-tools');
+    const tool = name => MCP_TOOLS.find(t => t.name === name);
+
+    it('stays under what Claude Code shows of a tool loaded upfront', function () {
+        const scenes = Array.from({ length: 900 }, (_, i) => 'Scen nummer ' + i);
+        const out = describeForHouse(tool('activate_scene'), { scenes });
+        assert.ok(out.description.length <= 4096, String(out.description.length));
+        assert.ok(/and \d+ more\.$/.test(out.description));
+    });
+
+    it('adds nothing when there is nothing to name', function () {
+        assert.strictEqual(describeForHouse(tool('set_light'), { rooms: {} }), tool('set_light'));
+        assert.strictEqual(describeForHouse(tool('get_history'), { scenes: ['x'] }), tool('get_history'));
+    });
+});
+
+describe('the catalog keeps its descriptions short', function () {
+    const { MCP_TOOLS } = require('../core/mcp-tools');
+    it('stays within what they were cut to in 4.6.0', function () {
+        const over = MCP_TOOLS.filter(t => t.description.length > 1500).map(t => t.name + ' ' + t.description.length);
+        assert.deepStrictEqual(over, []);
     });
 });

@@ -220,6 +220,10 @@ Those two classes are also the unit of [access control](#access-control): a toke
 
 Tools are exposed only when matching hardware is configured at that location — a server with no covers won't advertise `control_cover`. Things and Items can carry free-text **notes** and **tags**, and devices report derived **categories** (light, fan, cover, climate, spa, scene), all of which help the assistant pick the right device. Full parameters and examples are in **[docs/API.md](docs/API.md)**.
 
+The descriptions a client gets name this house's rooms, scenes and groups (4.6.0), so an assistant can call `set_light` or `activate_scene` directly instead of looking the names up first.
+
+**Load the everyday control tools upfront** (*MCP* tab, off by default, 4.6.0) marks `set_light`, `activate_scene`, `control_cover`, `control_fan` and `get_state` with `_meta: { "anthropic/alwaysLoad": true }`. A client that searches for tools when it needs them then has these from the start: Claude Code does, and the MCP Client of node-red-contrib-agents (0.26.0) checks *Always* for them. A client that does not know the mark ignores it. With several houses, turn it on for the one you control most.
+
 ### Access control
 
 Tools are gated on the **claims in the caller's verified access token**, so one MCP endpoint can serve several people at different privilege levels. A gate is a **claim name** plus a **value list**: the values are comma-separated and matched **any-of** — an array claim must *contain* at least one of them, a scalar claim must *equal* one. An **empty list is no constraint**, which is the default everywhere, so an existing setup keeps behaving exactly as before.
@@ -330,6 +334,15 @@ rather than typed by someone.
 > A whole name wins over part of a longer one, so *Scen helgdag* is reachable beside *Scen helgdag i
 > morgon*. `set_light` looks among the lights only, and `activate_scene` among the scenes. Before
 > 4.5.1 `set_light` was the exception to all of this: it ignored `room` and switched every match.
+
+**A room is enough (4.6.0).** `set_light(room: "Kök", on: false)` switches every light in the
+kitchen, `room` may be a list, and `name` with `room` means every match in that room — "Play" where
+there is a Play 1 and a Play 2 is both. Only what is a light counts, so the coffee machine's socket
+is never one of them. A room that does not exist, or one of several that lacks the name, sends
+nothing at all, and neither does a call that says no room, name or id. The answer lists what was
+`sent`, which of those lamps are `offline`, and what was `skipped` because a lamp cannot do it.
+`control_cover`, `control_fan`, `control_climate` and `control_spa` take a room alone when it has one
+thing they can control, and `get_state` answers a room alone with everything in it, in short form.
 
 A Thing's name has to be unique **within its room**, not across the house — two ceiling lamps may
 both be `Golvspot` as long as they are in different rooms, which is the rename rooms exist to make

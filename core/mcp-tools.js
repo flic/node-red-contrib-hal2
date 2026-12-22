@@ -8,20 +8,12 @@
 const MCP_TOOLS = [
     {
         name        : 'get_all_states',
-        description : 'Returns the current state of all devices/things connected to this event handler. ' +
-                      'The response includes a location field (e.g. "Home" or "Cabin") identifying which property this server controls. ' +
-                      'Use fields="summary" (default) for a lightweight list with id, name, type_name, room and alive — ideal for orientation and ID lookup. ' +
-                      'Use fields="items" for a compact per-device item index (id, name, room, type_name, items:[{item_id, item_name, ha_type, history}]) — cheap way to find an item_id without the full dump. ' +
-                      'Use fields="full" to include all items with item_id, item_name, ha_type and current value. ' +
-                      'Each item and each device always includes a last_change field (ISO 8601 UTC timestamp, null if the value has not changed since startup) — when the value last actually changed. Use this to answer "when did X happen?" without an extra get_history call. ' +
-                      'Each device has an alive field (true/false) — if false the device is offline. ' +
-                      'Only items with a ha_type are included in full mode. ' +
-                      'Responses include free-text notes and tags on both Thing and Item level when configured — use them to disambiguate what a device actually measures or controls (e.g. "Pool Sensor" notes: "pool water temperature"). ' +
-                      'Every device carries room when it has one — the room it was installed in, present in all three fields modes. It is absent when the device has none, which is normal and complete for scenes, people and phones, not a gap to fill. Read it before assuming two devices with the same name are the same device: since the room left the name, several things may legitimately be called "Golvspot". ' +
-                      'Each device also includes a categories field listing which control categories it falls into (climate, spa, light, fan, cover, scene), derived from its items — use this to identify what kind of device it is at a glance. ' +
-                      'ha_type accepts both literal item types (e.g. "light", "temperature") and category aliases that expand to their underlying types — e.g. "climate" matches devices with target temperature / ac mode / fan mode / swing mode. Supported aliases: climate, spa, light, fan, cover, scene. ' +
-                      'Use tag to limit results to devices/items tagged with a specific keyword. ' +
-                      'Supports optional pagination via offset and limit. The response includes total.',
+        description : 'Returns the devices (things) at this location with their state, and the groups. For one device or one room use get_state; to control something call its tool directly, no lookup is needed first. ' +
+                      'fields="summary" (default): id, name, room, type_name, alive, categories. fields="items": the item index, for finding an item_id. fields="full": every item with its value; large, so filter it. ' +
+                      'Every device carries room when it has one, the room it was installed in; scenes, people and phones have none, and several things may share a name in different rooms. ' +
+                      'alive false means the device is offline. last_change is when a value last changed (ISO 8601 UTC, null if not since startup): it answers "when did X happen?" without get_history. ' +
+                      'notes and tags, on things and items, say what a device really measures or controls. categories says what it can be controlled as: climate, spa, light, fan, cover, scene. ' +
+                      'Filters: room (exact), tag, and ha_type, which takes an item type ("temperature") or a category ("climate"). With a room the groups are left out. Page with offset and limit; total is always given.',
         inputSchema : {
             type       : 'object',
             properties : {
@@ -36,52 +28,32 @@ const MCP_TOOLS = [
     },
     {
         name        : 'get_state',
-        description : 'Returns the complete state for a specific device. ' +
-                      'Use this to fetch full details for one device by its id. ' +
-                      'Provide id for an exact lookup or name for a partial, case-insensitive match. ' +
-                      'Response includes notes and tags on both Thing and Item level when configured. ' +
-                      'Each item and the device itself include last_change (ISO 8601 UTC) — when the value last actually changed. ' +
-                      'Optionally provide item_id to return only a single item value — the item is a measurement/control within the device, not the device name. ' +
-                      'If item_id is wrong, the error response lists available_items for that thing so you can pick the right one.',
+        description : 'Returns the current state of one device, or of everything in a room. Give id, or name (partial, case-insensitive) with room if several share it; room alone gives every device in it in short form. ' +
+                      'Items carry item_id, value and last_change (ISO 8601 UTC, when the value last changed), with notes and tags where configured. ' +
+                      'Give item_id for a single value: an item is a measurement or control within the device. If it is wrong the error lists available_items.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id   : { type: 'string', description: 'Exact thing node ID' },
                 name : { type: 'string', description: 'Partial, case-insensitive name match (alternative to id)' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                room       : { type: 'string', description: 'Room name. Alone: everything in the room. With name, picks between things that share it.' },
                 item_id    : { type: 'string', description: 'If provided, returns only this item within the device' }
             }
         }
     },
     {
         name        : 'get_history',
-        description : 'Returns logged historical values for a specific device item — temperature and other sensor readings over time, time series for a graph/chart, trends, statistics, activity. ' +
-                      'Use this whenever the user asks about history, statistics, trends, activity over time, ' +
-                      'how often something happened, when it last changed, or similar time-based questions. ' +
-                      'Items that support history are marked with history:true in get_all_states. ' +
-                      'NOTE: a thing is the device, an item is a measurement/control WITHIN it — they are separate namespaces with separate names (e.g. the device "Lake Water Sensor" contains an item named "Temperature"), so a thing name will not match an item name. ' +
-                      'If you know the device but not the exact item, pass ha_type (e.g. ha_type="temperature") and the server resolves the item for you. ' +
-                      'If a device has several items of the same ha_type (e.g. an indoor and an outdoor temperature), combine ha_type with tag (e.g. tag="outdoor") to pick the right one — items and their tags are listed in available_items when the match is ambiguous. ' +
-                      'If item resolution fails, the error response includes available_items (item_id, item_name, ha_type, history) for that thing — pick from it, no full get_all_states dump needed. ' +
-                      'Returns an array of objects with timestamp (ISO 8601 UTC, e.g. "2026-05-28T12:03:11.000Z") and state fields, sorted oldest-first. ' +
-                      'Time window — use one of these forms: ' +
-                      '(1) hours: number of hours back from now (default: 24); ' +
-                      '(2) from + to: explicit ISO datetime strings or epoch ms, e.g. from="2026-05-01T00:00:00" to="2026-05-02T00:00:00"; ' +
-                      '(3) from only: from that point until now; ' +
-                      '(4) at: returns the single most recent record at or before that moment — useful for "what was the value at time X?". ' +
-                      'Use offset and limit to page through large result sets (default limit: 500). ' +
-                      'The response includes total so you know how many calls are needed. ' +
-                      'DOWNSAMPLING: for long ranges of a NUMERIC item (e.g. a week of temperature for a graph), set bucket to "minute", "hour" or "day" ' +
-                      '(or bucket_seconds for a custom interval). The server then aggregates per time bucket and returns a compact "buckets" array — ' +
-                      'each entry { start, count, avg, min, max } (avg/min/max rounded to numeric_precision; bucket start is local time, e.g. a "day" is local midnight) — ' +
-                      'instead of all raw samples. Prefer this over fetching raw data and averaging yourself. Buckets with no data are omitted. ' +
-                      'Aggregation is numeric-only; for non-numeric items (on/off, mode) use bucket="raw" (the default).',
+        description : 'Returns logged values of one device item over time: trends, statistics, graphs, how often or when something happened. ' +
+                      'Name the device with id or name, and the item with ha_type (e.g. "temperature"), item_name or item_id; add tag when several items share a type (e.g. "outdoor"). A device\'s name is not an item\'s name. If the item cannot be settled the error lists available_items, so no lookup is needed first. ' +
+                      'Time window: hours back from now (default 24); from and to; from alone, until now; or at, the latest record at or before that moment. ' +
+                      'Raw records come oldest first with ISO 8601 UTC timestamps, paged with offset and limit (default 500); total says how many there are. ' +
+                      'For a long range of a NUMERIC item set bucket to "minute", "hour" or "day" (or bucket_seconds): the server returns { start, count, avg, min, max } per local-time bucket, empty ones omitted. Prefer that to averaging raw data. On/off and mode items have raw records only.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id   : { type: 'string',  description: 'Exact thing node ID (from get_all_states)' },
                 name : { type: 'string',  description: 'Partial, case-insensitive name match (alternative to id)' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                room       : { type: 'string', description: 'Room name, to pick between things that share a name.' },
                 item_id    : { type: 'string',  description: 'Item ID (from get_all_states). The item is the measurement within the thing — NOT the thing/device name.' },
                 item_name  : { type: 'string',  description: 'Item name, partial case-insensitive match (alternative to item_id). Must be an item name (e.g. "Temperature"), not the device name.' },
                 ha_type    : { type: 'string',  description: 'Resolve the item by its ha_type within the thing (e.g. "temperature", "humidity", "power"). Convenient when you know the device but not the item name. Aliases like "climate"/"light" expand.' },
@@ -100,9 +72,9 @@ const MCP_TOOLS = [
     },
     {
         name        : 'control_device',
-        description : 'Send a command to a specific device item. Use id and item_id from get_all_states. ' +
-                      'The item is the control WITHIN the device (e.g. an "On" item), not the device name. ' +
-                      'If the item_id is wrong or read-only, the error response lists available_items (item_id, item_name, ha_type, read_only) for that thing — pick a controllable one from it.',
+        description : 'Send a value to one item of a device. The fallback for what no other tool covers: prefer set_light, control_cover, control_fan, control_climate, activate_scene or control_group, which need no ids. ' +
+                      'Use id and item_id from get_state or get_all_states; the item is the control within the device (e.g. "On"), not the device\'s name. ' +
+                      'If item_id is wrong or read-only the error lists available_items.',
         inputSchema : {
             type       : 'object',
             required   : ['id', 'item_id', 'value'],
@@ -115,14 +87,14 @@ const MCP_TOOLS = [
     },
     {
         name        : 'control_fan',
-        description : 'Control a ceiling fan. Identify by id or name (partial, case-insensitive). ' +
-                      'Speed 0 = off, 1 = low, 2 = medium, 3 = high. Current speed is available via get_all_states.',
+        description : 'Control a fan. Give room when it has one fan, or name (partial, case-insensitive), or id. ' +
+                      'Speed 0 = off, 1 = low, 2 = medium, 3 = high; a fan with one speed is on for anything above 0.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id   : { type: 'string',  description: 'Exact thing node ID (from get_all_states)' },
                 name : { type: 'string',  description: 'Partial, case-insensitive name match' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                room       : { type: 'string', description: 'Room name. Enough on its own when only one thing there fits; with name, picks between things that share it.' },
                 speed      : { type: 'number',  description: '0 = off, 1 = low, 2 = medium, 3 = high', minimum: 0, maximum: 3 }
             }
         }
@@ -141,28 +113,27 @@ const MCP_TOOLS = [
     },
     {
         name        : 'activate_scene',
-        description : 'Activate or deactivate a scene by name or ID; activates unless active is false. Use get_scenes to find available scenes.',
+        description : 'Activate a scene by name (partial, case-insensitive) or id; active false deactivates it. Call it directly.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id   : { type: 'string',  description: 'Exact thing node ID (from get_scenes)' },
                 name : { type: 'string',  description: 'Partial, case-insensitive name match' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                room       : { type: 'string', description: 'Room name, to pick between things that share a name.' },
                 active     : { type: 'boolean', description: 'true (default) = activate, false = deactivate' }
             }
         }
     },
     {
         name        : 'control_cover',
-        description : 'Control curtains, blinds or shutters. Identify by id or name ' +
-                      '(partial, case-insensitive). Use position to set an exact opening level, ' +
-                      'or open/close as a shortcut. Current position is available via get_all_states.',
+        description : 'Control curtains, blinds or shutters. Give room when it has one, or name (partial, case-insensitive), or id. ' +
+                      'Use position for an exact opening, or open true/false.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id   : { type: 'string',  description: 'Exact thing node ID (from get_all_states)' },
                 name : { type: 'string',  description: 'Partial, case-insensitive name match' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                room       : { type: 'string', description: 'Room name. Enough on its own when only one thing there fits; with name, picks between things that share it.' },
                 position   : { type: 'number',  description: 'Position 0–100 where 0 = fully closed, 100 = fully open', minimum: 0, maximum: 100 },
                 open       : { type: 'boolean', description: 'true = fully open (100), false = fully closed (0). Overridden by position if both are given.' }
             }
@@ -170,15 +141,13 @@ const MCP_TOOLS = [
     },
     {
         name        : 'control_spa',
-        description : 'Control a spa or hot tub. Identify by id or name (partial, case-insensitive). ' +
-                      'Current status (water temperature, heater state etc.) is available via get_all_states. ' +
-                      'All control parameters are optional — only provided ones are sent.',
+        description : 'Control a spa or hot tub. Give room when it has one, or name (partial, case-insensitive), or id. Only the parameters given are sent.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id    : { type: 'string',  description: 'Exact thing node ID (from get_all_states)' },
                 name  : { type: 'string',  description: 'Partial, case-insensitive name match' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                room       : { type: 'string', description: 'Room name. Enough on its own when only one thing there fits; with name, picks between things that share it.' },
                 target_temp : { type: 'number',  description: 'Desired water temperature in °C' },
                 heater      : { type: 'boolean', description: 'true = turn heater on, false = turn off' },
                 pump        : { type: 'boolean', description: 'true = turn circulation pump on, false = turn off' },
@@ -188,14 +157,13 @@ const MCP_TOOLS = [
     },
     {
         name        : 'control_climate',
-        description : 'Control a heat pump or AC unit. Identify by id or name (partial, case-insensitive). ' +
-                      'Current status is available via get_all_states. All parameters are optional — only provided ones are sent.',
+        description : 'Control a heat pump, AC or thermostat. Give room when it has one, or name (partial, case-insensitive), or id. Only the parameters given are sent.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id   : { type: 'string', description: 'Exact thing node ID (from get_all_states)' },
                 name : { type: 'string', description: 'Partial, case-insensitive name match' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                room       : { type: 'string', description: 'Room name. Enough on its own when only one thing there fits; with name, picks between things that share it.' },
                 mode       : { type: 'string', enum: ['off','cool','heat','fan_only','dry','heat_cool'], description: 'HVAC mode' },
                 target_temp: { type: 'number', description: 'Target temperature in °C' },
                 fan_mode   : { type: 'string', enum: ['auto','diffuse','low','medium','middle','high'], description: 'Fan speed/mode' },
@@ -236,19 +204,11 @@ const MCP_TOOLS = [
     },
     {
         name        : 'get_groups',
-        description : 'Returns the groups configured at this location, with their current value. ' +
-                      'A GROUP IS NOT A DEVICE: it is a named set of items drawn from several devices, and it has no items of its own — so it takes no item_id and does not appear in get_state. ' +
-                      'Its value is COMPUTED from its members by the function shown — latest, min, max, average, median, sum, range (highest minus lowest), any true, all true, any false, all false, count true, count false, percent true (0-100) — and members whose device is offline are left out, so a group value can change with nothing having been switched. ' +
-                      'Prefer a group over reading its members one by one whenever the user speaks about a set as one thing: "is anything on?", "how warm is it indoors?", "how many windows are open?". Use get_state instead when they mean one specific device. ' +
-                      'THE FUNCTION IS NOT FIXED: pass function to compute a different one from the same members on this call. That is the point — "any true" answers "is a lamp on?", "all true" answers "did the turn-them-on command work?", "count true" answers "how many are on?", over exactly the same group. It changes nothing: the configured function is what the group keeps reporting, and configured_function appears in the reply when the two differ. ' +
-                      'A function that does not apply to the members is REFUSED, not answered: asking a temperature group whether all its members are true comes back as an error naming what the members hold and listing suitable_functions — it does not come back as false. ' +
-                      'On a mixed group a function may cover only part of it (average over a light group uses the dimmers and ignores the on/off members); the reply then carries used alongside live, and a value computed from a minority of the members should be read as such. ' +
-                      'The default is derived from the group\'s ha_type, not configured by anyone: a temperature group reports its average, a light or switch group whether any member is true. A group whose ha_type implies no default has no standing value and no function field — pass function to read it, and members > 0 is what says it is worth asking. ' +
-                      'readable:true means the group has members that carry a state, so it can be read. controllable:true means control_group can command it. The two are independent: sensors contribute a value and take no commands, a switch may take commands and report nothing back. ' +
-                      'members is how many members carry a state, live how many are contributing right now — a gap between them means devices are offline. ' +
-                      'last_change is tracked per function, so it is this function\'s own: "all true" and "any true" over the same group change at different moments. ' +
-                      'source names the member the value came from, present only for latest, min and max where one member owns it — use it to answer "which room is coldest?" without reading every member. last_changed_by names the member that last moved the value, which is a different question and only the same one for latest. ' +
-                      'notes and tags say what the group actually covers, which the name usually does not ("All lights" does not tell you whether the outdoor lights are included) — read them before assuming, and use the tag filter to select the set you mean.',
+        description : 'Returns the groups at this location with their current value. A group is a named set of items from several devices, not a device: it has no item_id and is not in get_state. ' +
+                      'Use one when the user speaks of a set as one thing: "is any lamp on?", "how warm is it indoors?", "which room is coldest?". ' +
+                      'The value is computed from the members by function. Pass another function to compute it differently for this call: "count true" for how many are on, "all true" for whether all are, min for the coldest. One that does not fit the members is refused with suitable_functions. ' +
+                      'Members that are offline are left out: live against members shows how many. used appears when a function covered only part of the group. source names the member that owns a latest, min or max. ' +
+                      'controllable says whether control_group can command it. Read notes and tags for what the group covers; the name may not say.',
         inputSchema : {
             type       : 'object',
             properties : {
@@ -263,13 +223,9 @@ const MCP_TOOLS = [
     },
     {
         name        : 'control_group',
-        description : 'Sends one command to every member of a group that can accept one — one call instead of one per device. Use get_groups to find groups and see which are controllable. ' +
-                      'COMMANDING A GROUP COMMANDS ITS MEMBERS. The group\'s own value is derived and is never written: it follows from what the members report back afterwards, so read it again rather than assuming the command set it. ' +
-                      'Members that only report (sensors) are skipped, so the number of members commanded can be lower than the member count in get_groups. Members are paced by the group\'s rate limit, so a large group takes a moment to finish. ' +
-                      'The value must suit the group\'s ha_type: on/off (or true/false) for a light or switch group, 0-100 for a dimmer or cover group, a number for a setpoint group. Groups of a structured type (e.g. colour) take whatever value that type expects, so the parameter is deliberately untyped. ' +
-                      'RETURNS { ok, group_id, name, value, commanded, skipped, delivery }: commanded is how many members the command was queued to, skipped how many were passed over because they only report or could not be resolved. ' +
-                      'There is NO per-member success or failure — commands are fire-and-forget onto the event bus and paced by the rate limit, so most members have not been sent yet when the call returns. A non-zero commanded means the command was accepted and queued, not that any device has acted on it. To confirm the effect, read the group again with get_groups; do not treat the reply as confirmation and do not re-send on the assumption that nothing happened. ' +
-                      'To control a single device instead, use set_light or control_device.',
+        description : 'Send one command to every member of a group that takes commands, e.g. all lamps in the house. For a room\'s lamps use set_light with room. ' +
+                      'value must suit the group: on/off for lights and switches, 0-100 for dimmers and covers, a number for setpoints. ' +
+                      'The members are commanded one after another at the group\'s own pace. commanded in the answer is how many were queued, not confirmed: read the group with get_groups if the user asks whether it worked, and do not send it again.',
         inputSchema : {
             type       : 'object',
             required   : ['value'],
@@ -282,18 +238,16 @@ const MCP_TOOLS = [
     },
     {
         name        : 'set_light',
-        description : 'Control a specific light or lamp. Identify the device by id OR name. ' +
-                      'name supports partial, case-insensitive match against the thing name OR against ' +
-                      'item labels (the label field in get_all_states items). Labels are friendly names assigned ' +
-                      'per-device, e.g. a double switch named "Kitchen Double Switch" may have items labelled ' +
-                      '"Kitchen Ceiling Light" and "Kitchen Counter Light" — searching "counter" will target only that relay. ' +
-                      'You can turn it on/off and/or set brightness/color_temp/color in one call.',
+        description : 'Turn lights on or off, or set brightness or colour. Give room alone for every light in it (a list for several rooms), room and name for one lamp, or name alone when only one lamp has it. ' +
+                      'Call it directly; no lookup is needed first. Several settings can go in one call. ' +
+                      'name is a partial, case-insensitive match on the lamp\'s name, or on the label of one channel of a double switch. A name several lamps share is refused with the candidates, and nothing is sent. ' +
+                      'The answer lists what was sent, which lamps are offline and what a lamp could not do.',
         inputSchema : {
             type       : 'object',
             properties : {
-                id   : { type: 'string',  description: 'Exact thing node ID (from get_all_states). Takes priority over name.' },
-                name : { type: 'string',  description: 'Partial, case-insensitive name match (e.g. "office" matches "Office Spotlights").' },
-                room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
+                id   : { type: 'string',  description: 'Exact thing node ID. Takes priority over name and room.' },
+                name : { type: 'string',  description: 'Lamp name or channel label, partial match. "Kontor Taklampa" is accepted too.' },
+                room       : { type: ['string', 'array'], items: { type: 'string' }, description: 'Room name, or a list of them. Alone it means every light there; with name, the matching lamps there.' },
                 on         : { type: 'boolean', description: 'true = turn on, false = turn off' },
                 brightness : { type: 'number',  description: 'Brightness 0–100 (percent)', minimum: 0, maximum: 100 },
                 color_temp : { type: 'number',  description: 'Color temperature in Kelvin (e.g. 2700 = warm white, 4000 = neutral, 6500 = cool wide)' },
@@ -476,93 +430,227 @@ function presenceIdentity(device, presenceItem) {
 // every ceiling lamp in the house. That was survivable only because the room lived in the name;
 // the moment a name is allowed to repeat it becomes the difference between one lamp and five.
 // Refusing with the candidates and their rooms is what lets a name be short.
-function ambiguousThing(matches, what) {
+function ambiguousThing(matches, what, roomOnly) {
     return {
         error   : 'ambiguous_name',
-        message : 'The name "' + what + '" matches ' + matches.length + ' things. Add room to pick '
+        message : roomOnly
+            ? 'Room "' + what + '" has ' + matches.length + ' things this could mean. Add name to pick one, or pass its id.'
+            : 'The name "' + what + '" matches ' + matches.length + ' things. Add room to pick '
                 + 'one, pass its id, or give the name as "Room Name".',
         matches : matches.map(d => ({ id: d.id, name: d.name, room: d.room || null }))
     };
 }
 
-// Resolve the thing(s) a command is aimed at: an exact id, or a name narrowed by room.
-//
-// Returns { devices } on success and { error } when a name matches several and no room settles it.
-// Name matching stays a case-insensitive substring, which is what makes "taklampa" work at all;
-// room is exact, because it comes from a list the caller can read.
-function resolveByName(devices, args) {
-    if (args.id) {
-        const one = (devices || []).find(d => d.id === args.id);
-        return { devices: one ? [one] : [] };
-    }
-    if (!args.name) { return { devices: [] }; }
-    const needle = String(args.name).toLowerCase();
-    let hits = (devices || []).filter(d => d.name && d.name.toLowerCase().includes(needle));
+const lower   = v => String(v === undefined || v === null ? '' : v).toLowerCase();
+const inRoom  = (d, room) => lower(d.room) === lower(room);
+// Rooms sorted the same way every time: they end up in tool descriptions, which a client caches.
+const roomsOf = devices => [...new Set((devices || []).map(d => d.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+
+// The things a name can mean: a case-insensitive substring, which is what makes "taklampa" work.
+function namedThings(devices, name) {
+    const needle = lower(name);
+    const hits = (devices || []).filter(d => d.name && lower(d.name).includes(needle));
+    if (hits.length) { return hits; }
 
     // Nothing answered to the bare name. The editor writes a Thing as "[Kontor] Taklampa", and an
     // assistant that has read `name` and `room` separately may well put them back together — so a
     // needle spanning both is retried against the composed form, brackets and all. Strictly a
     // fallback: the bare name is tried first, so a name that resolves on its own still resolves
     // the same way, and an ambiguous one is still refused rather than quietly widened.
-    if (!hits.length) {
-        const spanning = needle.replace(/[[\]]/g, ' ').replace(/\s+/g, ' ').trim();
-        hits = (devices || []).filter(d => d.room && d.name &&
-            (String(d.room) + ' ' + String(d.name)).toLowerCase().includes(spanning));
-    }
+    const spanning = plainName(name);
+    return (devices || []).filter(d => d.room && d.name && lower(d.room + ' ' + d.name).includes(spanning));
+}
+const plainName = name => lower(name).replace(/[[\]]/g, ' ').replace(/\s+/g, ' ').trim();
 
-    if (args.room) {
-        const room = String(args.room).toLowerCase();
-        hits = hits.filter(d => String(d.room || '').toLowerCase() === room);
+// A whole name wins over part of a longer one: "Scen helgdag" is a scene of its own, and with
+// "Scen helgdag i morgon" beside it there was no name left that reached it. Several things with
+// exactly that name are all kept, and refused by whoever needs one.
+function preferWhole(hits, name) {
+    if (hits.length < 2) { return hits; }
+    const whole = hits.filter(d => lower(d.name) === lower(name)
+        || (d.room && lower(d.room + ' ' + d.name) === plainName(name)));
+    return whole.length ? whole : hits;
+}
+
+// Resolve the thing a command is aimed at: an exact id, or a name narrowed by room.
+//
+// Returns { devices } on success and { error } when a name matches several and no room settles it.
+// Room is exact, because it comes from a list the caller can read.
+//
+// opts.accepts(device) says which things the tool can act on. They are tried first, so a name is
+// only ambiguous between things that count, and a room alone is enough when one thing in it does.
+// When none answers to the name the rest are tried, so the tool can say what it found and why it
+// could do nothing with it.
+function resolveByName(devices, args, opts) {
+    const all = devices || [];
+    if (opts && opts.accepts) {
+        const able = all.filter(opts.accepts);
+        if (!args.id && !args.name) {
+            const there = args.room ? able.filter(d => inRoom(d, args.room)) : [];
+            return there.length > 1 ? { error: ambiguousThing(there, args.room, true) } : { devices: there };
+        }
+        const found = resolveByName(able, args);
+        return found.error || found.devices.length ? found : resolveByName(all, args);
     }
-    // A whole name wins over part of a longer one: "Scen helgdag" is a scene of its own, and with
-    // "Scen helgdag i morgon" beside it there was no name left that reached it. Several things with
-    // exactly that name are still refused.
-    if (hits.length > 1) {
-        const plain = needle.replace(/[[\]]/g, ' ').replace(/\s+/g, ' ').trim();
-        const whole = hits.filter(d => d.name.toLowerCase() === needle
-            || (d.room && (String(d.room) + ' ' + d.name).toLowerCase() === plain));
-        if (whole.length) { hits = whole; }
-    }
-    if (hits.length > 1) { return { error: ambiguousThing(hits, args.name) }; }
-    return { devices: hits };
+    if (args.id) { return { devices: all.filter(d => d.id === args.id).slice(0, 1) }; }
+    if (!args.name) { return { devices: [] }; }
+
+    let hits = namedThings(all, args.name);
+    if (args.room) { hits = hits.filter(d => inRoom(d, args.room)); }
+    hits = preferWhole(hits, args.name);
+    return hits.length > 1 ? { error: ambiguousThing(hits, args.name) } : { devices: hits };
+}
+
+// The answer to a room that does not exist, or has nothing in it the tool can act on.
+function unknownRoom(names, rooms) {
+    return {
+        error   : 'unknown_room',
+        message : 'Nothing to act on in ' + names.map(n => '"' + n + '"').join(', ') + '. Nothing was sent. Use a name from rooms.',
+        rooms
+    };
 }
 
 // Whether set_light has anything to write to this item: on/off, or a level or colour of a light.
 function takesLightCommand(item) {
     if (!lightTargets([item]).length) { return false; }
-    return writesOnOff(item)
-        || ['dimmer', 'color temperature', 'color'].includes(String((item && item.ha_type) || '').toLowerCase());
+    return writesOnOff(item) || ['dimmer', 'color temperature', 'color'].includes(lower(item && item.ha_type));
 }
 
 // Resolve what set_light is aimed at, as { matches: [{ device, items }] } or { error }.
 //
-// The same rules as every other tool that takes a name (resolveByName), asked of the lights first:
-// a name is only ambiguous between things set_light could switch. When no light answers, a label
-// may — it names one channel of a double switch, so only that channel's items are kept. Last, the
-// name is tried on everything else, so that a lamp nobody has classed gets an answer saying so
-// rather than "not found".
+// Three ways to say it: an id, a name, or a room (or several), alone or with a name. A room alone
+// is every light in it, and a name with a room is every match in it — asking for "Play" in a room
+// with Play 1 and Play 2 means both. A name without a room must mean one lamp. Saying nothing is
+// refused: an empty call must never be read as the whole house.
+//
+// Lights are asked first, so a name is only ambiguous between things set_light could switch. When
+// no light answers, a label may: it names one channel of a double switch, and only that channel's
+// items are kept. Last, the name is tried on everything else, so that a lamp nobody has classed
+// gets an answer saying so rather than "not found".
+//
+// Any room that is unknown, or lacks the name, fails the whole call: half a command carried out is
+// harder to put right than one refused.
 function resolveLights(devices, args) {
     const all    = devices || [];
     const lights = all.filter(d => (d.items || []).some(takesLightCommand));
-    const whole  = found => ({ matches: found.devices.map(device => ({ device, items: device.items })) });
+    const whole  = list => list.map(device => ({ device, items: device.items }));
+    // Each room once, or its lamps would be commanded twice.
+    const rooms  = [].concat(args.room === undefined || args.room === null ? [] : args.room)
+        .filter((r, i, list) => String(r).trim() && list.findIndex(o => lower(o) === lower(r)) === i);
 
-    const byName = resolveByName(lights, args);
-    if (byName.error) { return byName; }
-    if (byName.devices.length) { return whole(byName); }
+    if (args.id) { return { matches: whole(all.filter(d => d.id === args.id)) }; }
+    if (!args.name && !rooms.length) { return { error: { error: 'Say which lights: give room, name or id' } }; }
 
-    if (args.name && !args.id) {
-        const needle = String(args.name).toLowerCase();
-        const room   = args.room ? String(args.room).toLowerCase() : null;
-        const matches = lights
-            .filter(d => room === null || String(d.room || '').toLowerCase() === room)
-            .map(device => ({ device, items: device.items.filter(i => i.label && i.label.toLowerCase().includes(needle)) }))
+    // With a name the room only has to exist; what is in it is the name's question.
+    const known   = args.name ? all : lights;
+    const missing = rooms.filter(r => !known.some(d => inRoom(d, r)));
+    if (missing.length) { return { error: unknownRoom(missing, roomsOf(lights)) }; }
+
+    if (!args.name) { return { matches: rooms.flatMap(r => whole(lights.filter(d => inRoom(d, r)))) }; }
+
+    const named = (pool, room) => {
+        const scope = list => room === undefined ? list : list.filter(d => inRoom(d, room));
+        const byName = preferWhole(scope(namedThings(pool, args.name)), args.name);
+        if (byName.length || pool === all) { return whole(byName); }
+        return scope(pool)
+            .map(device => ({ device, items: device.items.filter(i => i.label && lower(i.label).includes(lower(args.name))) }))
             .filter(m => m.items.length);
-        if (matches.length > 1) { return { error: ambiguousThing(matches.map(m => m.device), args.name) }; }
-        if (matches.length) { return { matches }; }
-    }
+    };
+    const find = room => { const m = named(lights, room); return m.length ? m : named(all, room); };
 
-    const other = resolveByName(all, args);
-    return other.error ? other : whole(other);
+    if (!rooms.length) {
+        const matches = find();
+        return matches.length > 1 ? { error: ambiguousThing(matches.map(m => m.device), args.name) } : { matches };
+    }
+    const perRoom = rooms.map(find);
+    return { matches: perRoom.every(m => m.length) ? perRoom.flat() : [] };
+}
+
+// Percent of warmth a colour temperature item takes: 100 = warmest (2700 K), 0 = coolest (6500 K).
+const kelvinToPercent = k => Math.round(Math.max(0, Math.min(100, (6500 - k) / (6500 - 2700) * 100)));
+
+// What set_light sends to one thing: { commands: [{ item_id, value }], did, lacks }. `did` holds the
+// settings that reached an item, in the caller's terms, and `lacks` those no item of it takes.
+const LIGHT_SETTINGS = {
+    on         : { takes: writesOnOff, lacks: 'on/off' },
+    brightness : { takes: i => lower(i.ha_type) === 'dimmer', lacks: 'brightness' },
+    color_temp : { takes: i => lower(i.ha_type) === 'color temperature', lacks: 'color temperature', value: kelvinToPercent },
+    color      : { takes: i => lower(i.ha_type) === 'color', lacks: 'color' }
+};
+function lightCommands(items, args) {
+    const targets = lightTargets(items);
+    const out = { commands: [], did: {}, lacks: [] };
+    for (const [key, setting] of Object.entries(LIGHT_SETTINGS)) {
+        if (args[key] === undefined) { continue; }
+        const takers = targets.filter(setting.takes);
+        if (!takers.length) { out.lacks.push(setting.lacks); continue; }
+        out.did[key] = args[key];
+        for (const i of takers) {
+            out.commands.push({ item_id: i.item_id, value: setting.value ? setting.value(args[key]) : args[key] });
+        }
+    }
+    return out;
+}
+const asksLightFor = args => Object.keys(LIGHT_SETTINGS).some(k => args[k] !== undefined);
+
+// Everything in a room, short: what each thing is called and what its items say.
+function roomState(devices) {
+    return (devices || []).map(d => {
+        const state = {};
+        for (const i of d.items || []) {
+            // Two items of one name would otherwise hide each other.
+            state[i.item_name in state ? i.item_name + ' (' + i.item_id + ')' : i.item_name] = i.value;
+        }
+        return Object.assign({ id: d.id, name: d.name, alive: d.alive }, d.notes ? { notes: d.notes } : {}, { state });
+    });
+}
+
+// ── What this house adds to the catalog ───────────────────────────────────────
+
+// The server's instructions. They used to say "when in doubt, call get_all_states", which sent a
+// model off on a lookup before every command.
+function serverInstructions(locationName) {
+    return (locationName ? 'This MCP server controls devices at location: ' + locationName + '. ' : '') +
+        'To control something, call its tool directly with the room or name the user said: no lookup is needed first, ' +
+        'and a name that does not settle it is refused with the candidates. ' +
+        'To answer a question about a state, presence or a sensor value, always read it now: they change at any time, ' +
+        'so never answer from an earlier result.';
+}
+
+// The everyday tools, for clients that hold the rest back until searched for.
+const UPFRONT_TOOLS = ['set_light', 'activate_scene', 'control_cover', 'control_fan', 'get_state'];
+
+// Claude Code cuts the description of a tool it loads upfront here.
+const MAX_DESCRIPTION = 4096;
+
+// A tool's description with this house's own names in it, so a model writes "Kök" rather than
+// "köket" and need not look anything up. house: { rooms: { tool: [names] }, scenes, groups }.
+// Returns the tool itself when there is nothing to add; the catalog is never changed.
+function describeForHouse(tool, house) {
+    const rooms = (house.rooms || {})[tool.name];
+    const lists = {
+        set_light      : ['Rooms with lights: ', rooms],
+        control_cover  : ['Rooms with covers: ', rooms],
+        control_fan    : ['Rooms with fans: ', rooms],
+        activate_scene : ['Scenes: ', house.scenes],
+        control_group  : ['Groups: ', house.groups]
+    };
+    const [label, names] = lists[tool.name] || [];
+    if (!names || !names.length) { return tool; }
+
+    const base = tool.description + ' ' + label;
+    let shown = names.length;
+    const text = () => base + names.slice(0, shown).join(', ')
+        + (shown < names.length ? ' and ' + (names.length - shown) + ' more' : '') + '.';
+    while (shown > 0 && text().length > MAX_DESCRIPTION) { shown--; }
+    return Object.assign({}, tool, { description: text() });
+}
+
+// The mark a client loading tools on demand reads as "always load this one" (Claude Code; the
+// MCP Client of node-red-contrib-agents checks Always for it).
+function markUpfront(tool) {
+    return UPFRONT_TOOLS.includes(tool.name)
+        ? Object.assign({}, tool, { _meta: { 'anthropic/alwaysLoad': true } }) : tool;
 }
 
 // What each `fields` mode keeps of a device entry.
@@ -611,6 +699,8 @@ function projectDevices(devices, fields) {
                 item_id  : i.item_id,
                 item_name: i.item_name,
                 ha_type  : i.ha_type,
+                // Which of two switches is the lamp, and which the coffee machine.
+                ...(i.device_class ? { device_class: i.device_class } : {}),
                 ...(i.history ? { history: true } : {})
             }))
         }));
@@ -679,6 +769,14 @@ module.exports = {
     resolveByName,
     takesLightCommand,
     resolveLights,
+    lightCommands,
+    asksLightFor,
+    unknownRoom,
+    roomsOf,
+    roomState,
+    serverInstructions,
+    describeForHouse,
+    markUpfront,
     itemSatisfies,
     fanValue,
     presenceIdentity,
