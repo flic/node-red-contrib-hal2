@@ -318,6 +318,31 @@ describe('resolving a thing by name', function () {
     });
 });
 
+describe('a whole name wins over part of one', function () {
+    const { resolveByName } = require('../core/mcp-tools');
+    const DEVICES = [
+        { id: 'a', name: 'Fönster', room: 'Maja' },
+        { id: 'b', name: 'Fönster 1', room: 'Vardagsrum' },
+        { id: 'c', name: 'Eluttag', room: 'Kök' },
+        { id: 'd', name: 'Eluttag Julgran', room: 'Kök' },
+        { id: 'e', name: 'Spotlights', room: 'Hall' },
+        { id: 'f', name: 'Spotlights', room: 'Maja' }
+    ];
+
+    it('picks the thing with exactly that name', function () {
+        assert.deepStrictEqual(resolveByName(DEVICES, { name: 'fönster' }).devices.map(d => d.id), ['a']);
+        assert.deepStrictEqual(resolveByName(DEVICES, { name: 'Eluttag', room: 'Kök' }).devices.map(d => d.id), ['c']);
+    });
+
+    it('does so for "Room Name" too', function () {
+        assert.deepStrictEqual(resolveByName(DEVICES, { name: '[Kök] Eluttag' }).devices.map(d => d.id), ['c']);
+    });
+
+    it('still refuses when several things have exactly that name', function () {
+        assert.strictEqual(resolveByName(DEVICES, { name: 'Spotlights' }).error.error, 'ambiguous_name');
+    });
+});
+
 describe('a name spanning room and thing', function () {
     const { resolveByName } = require('../core/mcp-tools');
     // What the editor shows is "[Tvättstuga] Golvspot", so that is what a person reads as the

@@ -141,14 +141,14 @@ const MCP_TOOLS = [
     },
     {
         name        : 'activate_scene',
-        description : 'Activate or deactivate a scene by name or ID. Use get_scenes to find available scenes.',
+        description : 'Activate or deactivate a scene by name or ID; activates unless active is false. Use get_scenes to find available scenes.',
         inputSchema : {
             type       : 'object',
             properties : {
                 id   : { type: 'string',  description: 'Exact thing node ID (from get_scenes)' },
                 name : { type: 'string',  description: 'Partial, case-insensitive name match' },
                 room       : { type: 'string', description: 'Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own.' },
-                active     : { type: 'boolean', description: 'true = activate, false = deactivate' }
+                active     : { type: 'boolean', description: 'true (default) = activate, false = deactivate' }
             }
         }
     },
@@ -514,8 +514,55 @@ function resolveByName(devices, args) {
         const room = String(args.room).toLowerCase();
         hits = hits.filter(d => String(d.room || '').toLowerCase() === room);
     }
+    // A whole name wins over part of a longer one: "Scen helgdag" is a scene of its own, and with
+    // "Scen helgdag i morgon" beside it there was no name left that reached it. Several things with
+    // exactly that name are still refused.
+    if (hits.length > 1) {
+        const plain = needle.replace(/[[\]]/g, ' ').replace(/\s+/g, ' ').trim();
+        const whole = hits.filter(d => d.name.toLowerCase() === needle
+            || (d.room && (String(d.room) + ' ' + d.name).toLowerCase() === plain));
+        if (whole.length) { hits = whole; }
+    }
     if (hits.length > 1) { return { error: ambiguousThing(hits, args.name) }; }
     return { devices: hits };
+}
+
+// Whether set_light has anything to write to this item: on/off, or a level or colour of a light.
+function takesLightCommand(item) {
+    if (!lightTargets([item]).length) { return false; }
+    return writesOnOff(item)
+        || ['dimmer', 'color temperature', 'color'].includes(String((item && item.ha_type) || '').toLowerCase());
+}
+
+// Resolve what set_light is aimed at, as { matches: [{ device, items }] } or { error }.
+//
+// The same rules as every other tool that takes a name (resolveByName), asked of the lights first:
+// a name is only ambiguous between things set_light could switch. When no light answers, a label
+// may — it names one channel of a double switch, so only that channel's items are kept. Last, the
+// name is tried on everything else, so that a lamp nobody has classed gets an answer saying so
+// rather than "not found".
+function resolveLights(devices, args) {
+    const all    = devices || [];
+    const lights = all.filter(d => (d.items || []).some(takesLightCommand));
+    const whole  = found => ({ matches: found.devices.map(device => ({ device, items: device.items })) });
+
+    const byName = resolveByName(lights, args);
+    if (byName.error) { return byName; }
+    if (byName.devices.length) { return whole(byName); }
+
+    if (args.name && !args.id) {
+        const needle = String(args.name).toLowerCase();
+        const room   = args.room ? String(args.room).toLowerCase() : null;
+        const matches = lights
+            .filter(d => room === null || String(d.room || '').toLowerCase() === room)
+            .map(device => ({ device, items: device.items.filter(i => i.label && i.label.toLowerCase().includes(needle)) }))
+            .filter(m => m.items.length);
+        if (matches.length > 1) { return { error: ambiguousThing(matches.map(m => m.device), args.name) }; }
+        if (matches.length) { return { matches }; }
+    }
+
+    const other = resolveByName(all, args);
+    return other.error ? other : whole(other);
 }
 
 // What each `fields` mode keeps of a device entry.
@@ -630,6 +677,8 @@ module.exports = {
     nothingToCommand,
     ambiguousThing,
     resolveByName,
+    takesLightCommand,
+    resolveLights,
     itemSatisfies,
     fanValue,
     presenceIdentity,

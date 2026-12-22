@@ -326,6 +326,10 @@ rather than typed by someone.
 > editor shows — resolves on its own, so nobody has to take the displayed name apart before using
 > it. That is a fallback tried only after the bare name finds nothing, so it can never turn a
 > refusal into a guess.
+>
+> A whole name wins over part of a longer one, so *Scen helgdag* is reachable beside *Scen helgdag i
+> morgon*. `set_light` looks among the lights only, and `activate_scene` among the scenes. Before
+> 4.5.1 `set_light` was the exception to all of this: it ignored `room` and switched every match.
 
 A Thing's name has to be unique **within its room**, not across the house — two ceiling lamps may
 both be `Golvspot` as long as they are in different rooms, which is the rename rooms exist to make

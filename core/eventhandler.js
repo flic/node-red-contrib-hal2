@@ -11,7 +11,7 @@ const { validateArgs, withoutNulls, unsupportedKeywords, invalidPatterns } = req
 const {
     MCP_TOOLS, toolClass,
     TOOL_HARDWARE_REQUIREMENTS, expandHaTypeFilter, deriveCategories,
-    itemMatchesHaTypeFilter, lightTargets, writesOnOff, nothingToCommand, itemSatisfies, fanValue, presenceIdentity, resolveByName, projectDevices
+    itemMatchesHaTypeFilter, lightTargets, writesOnOff, takesLightCommand, resolveLights, nothingToCommand, itemSatisfies, fanValue, presenceIdentity, resolveByName, projectDevices
 } = require('./mcp-tools');
 const { createToolGate, requiredScopeChallenge,
         advertisedScopes, visibleTools,
@@ -1324,28 +1324,31 @@ module.exports = function(RED) {
 
                     // activate_scene
                     if (toolName === 'activate_scene') {
-                        const allStates = getAllStates();
+                        const isScene = i => (i.ha_type || '').toLowerCase() === 'scene';
+                        // Scenes only: aimed at anything else it used to answer success and do nothing.
+                        const scenes = getAllStates().filter(d => d.items.some(isScene));
                         // One resolver for every tool that takes a name: an id, or a name narrowed
                         // by room, and a refusal when several match and nothing settles it. Fanning
                         // the command out to all of them is what made a short name unsafe.
-                        const found = resolveByName(allStates, args);
+                        const found = resolveByName(scenes, args);
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
                             return toolOk(JSON.stringify(found.error));
                         }
-                        let matched = found.devices;
+                        const matched = found.devices;
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching scene found' }));
+                            return toolOk(JSON.stringify({ error: 'No matching scene found', available: scenes.map(d => ({ id: d.id, name: d.name })) }));
                         }
 
+                        // Left out, active means activate: publishing the missing value sent the scene
+                        // an undefined and reported success.
+                        const active = args.active !== undefined ? args.active : true;
                         const results = [];
                         for (const device of matched) {
-                            const sceneItem = device.items.find(i => (i.ha_type || '').toLowerCase() === 'scene');
-                            if (!sceneItem) continue;
-                            node.publishCommand(device.id, sceneItem.item_id, args.active);
-                            results.push({ name: device.name, active: args.active });
+                            node.publishCommand(device.id, device.items.find(isScene).item_id, active);
+                            results.push({ name: device.name, active });
                         }
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
@@ -1612,35 +1615,22 @@ module.exports = function(RED) {
                         // Use getAllStates() so search is consistent with what Claude sees
                         const allStates = getAllStates();
 
-                        // matched = array of { device, items } where items may be filtered to a subset
-                        let matched = [];
-                        if (args.id) {
-                            const device = allStates.find(d => d.id === args.id);
-                            if (device) matched = [{ device, items: device.items }];
-                        } else if (args.name) {
-                            const needle = args.name.toLowerCase();
-                            // First try matching name
-                            for (const device of allStates) {
-                                if (device.name && device.name.toLowerCase().includes(needle)) {
-                                    matched.push({ device, items: device.items });
-                                }
-                            }
-                            // If nothing matched name, try matching item labels
-                            if (matched.length === 0) {
-                                for (const device of allStates) {
-                                    const labelItems = device.items.filter(itm => itm.label && itm.label.toLowerCase().includes(needle));
-                                    if (labelItems.length > 0) matched.push({ device, items: labelItems });
-                                }
-                            }
+                        // matched = array of { device, items } where items may be one labelled channel
+                        const found = resolveLights(allStates, args);
+                        if (found.error) {
+                            node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
+                            return toolOk(JSON.stringify(found.error));
                         }
+                        const matched = found.matches;
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            const available = allStates.map(d => ({
-                                id: d.id, name: d.name,
-                                labels: d.items.filter(i => i.label).map(i => i.label)
-                            }));
-                            return toolOk(JSON.stringify({ error: 'No matching thing found', id: args.id, name: args.name, available }));
+                            const available = allStates.filter(d => d.items.some(takesLightCommand)).map(d => {
+                                const labels = d.items.filter(i => i.label).map(i => i.label);
+                                return Object.assign({ id: d.id, name: d.name }, d.room ? { room: d.room } : {},
+                                    labels.length ? { labels } : {});
+                            });
+                            return toolOk(JSON.stringify({ error: 'No matching light found', available }));
                         }
 
                         const results = [];

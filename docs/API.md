@@ -179,7 +179,7 @@ Returns all scenes with their current status (active/inactive) and last_change (
 
 ### `activate_scene` ✏️ (write)
 
-Activate or deactivate a scene by name or ID. Use get_scenes to find available scenes.
+Activate or deactivate a scene by name or ID; activates unless active is false. Use get_scenes to find available scenes.
 
 > **Requires hardware:** at least one item of type `scene` at this location.
 
@@ -190,7 +190,7 @@ Activate or deactivate a scene by name or ID. Use get_scenes to find available s
 | `id` | `string` | no | Exact thing node ID (from get_scenes) |
 | `name` | `string` | no | Partial, case-insensitive name match |
 | `room` | `string` | no | Room name, to pick between things that share a name (from get_all_states). A name spanning both — "Kontor Taklampa" — is also accepted on its own. |
-| `active` | `boolean` | no | true = activate, false = deactivate |
+| `active` | `boolean` | no | true (default) = activate, false = deactivate |
 
 **Example**
 
