@@ -159,3 +159,59 @@ describe('core/bayes.js — a requirement', function () {
         assert.deepStrictEqual(b.out1().map(m => m.payload), [true]);
     });
 });
+
+describe('core/bayes.js — flows:started', function () {
+    // A node left open keeps its timer, and mocha running.
+    const open = [];
+    afterEach(function () { open.splice(0).forEach(n => n.emit('close')); });
+
+    // Node warns from the eleventh listener on one event, and a house has more Bayes nodes than
+    // that leaves room for.
+    it('is listened to once for all Bayes nodes, and by none when they are closed', function () {
+        const events = new (require('node:events').EventEmitter)();
+        const things = { getState: 0 };
+        const thing = { name: 'Sensor', thingType: { items: [{ id: 'i1', name: 'Motion' }] } };
+        Object.defineProperty(thing, 'state', { get() { things.getState++; return { i1: false }; } });
+        const eventHandler = { contextStore: 'memory', subscribe() {}, unsubscribe() {}, getGroups: () => [] };
+        let construct = null;
+        const RED = {
+            nodes: {
+                createNode(node) {
+                    const bus = new (require('node:events').EventEmitter)();
+                    node.on = bus.on.bind(bus);
+                    node.emit = bus.emit.bind(bus);
+                    node.context = () => ({ get() {}, set() {}, flow: { get() {} }, global: { get() {} } });
+                    for (const m of ['status', 'warn', 'error', 'send']) { node[m] = () => {}; }
+                },
+                getNode: id => (id === 't1' ? thing : eventHandler),
+                registerType: (name, fn) => { construct = fn; }
+            },
+            events,
+            util: { evaluateNodeProperty: v => v }
+        };
+        delete require.cache[require.resolve(BAYES)];
+        require(BAYES)(RED);
+        const make = () => {
+            const node = {};
+            open.push(node);
+            construct.call(node, { eventHandler: 'eh1', tickInterval: 3600, rules: [{ id: 'r1', strength: 'certain',
+                direction: 'true', steps: [{ src: 'thing', thing: 't1', item: 'i1', operator: 'true', pattern: 'is' }] }] });
+            return node;
+        };
+
+        const nodes = Array.from({ length: 12 }, make);
+        assert.strictEqual(events.listenerCount('flows:started'), 1);
+
+        // Every node still evaluates when the flows have started, and a closed one no longer does.
+        const readsOnStart = () => { things.getState = 0; events.emit('flows:started'); return things.getState; };
+        const all = readsOnStart();
+        assert.ok(all >= 12, String(all));
+        nodes.slice(0, 6).forEach(n => n.emit('close'));
+        assert.strictEqual(readsOnStart(), all / 2);
+        nodes.slice(6).forEach(n => n.emit('close'));
+        assert.strictEqual(events.listenerCount('flows:started'), 0);
+
+        make();
+        assert.strictEqual(events.listenerCount('flows:started'), 1, 'back after a full redeploy');
+    });
+});

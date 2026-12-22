@@ -4,6 +4,21 @@ module.exports = function(RED) {
     const bayesTime = require('../resources/bayes-time');
     const bayesLabel = require('../resources/bayes-label');
 
+    // One flows:started listener for all Bayes nodes, not one each: Node warns
+    // (MaxListenersExceededWarning) from the eleventh on. Added with the first node, removed
+    // with the last.
+    const startedHandlers = new Set();
+    const fireStarted = () => { for (const handler of [...startedHandlers]) { handler(); } };
+    function onFlowsStarted(handler) {
+        if (!startedHandlers.size) { RED.events.on('flows:started', fireStarted); }
+        startedHandlers.add(handler);
+    }
+    function offFlowsStarted(handler) {
+        if (startedHandlers.delete(handler) && !startedHandlers.size) {
+            RED.events.removeListener('flows:started', fireStarted);
+        }
+    }
+
     function hal2Bayes(config) {
         RED.nodes.createNode(this, config);
         this.eventHandler = RED.nodes.getNode(config.eventHandler);
@@ -320,7 +335,7 @@ module.exports = function(RED) {
         // Initial evaluation once all nodes are registered (things resolvable) — which is also
         // the first moment the labels can name anything.
         const onStarted = function() { labelRules(); run(false); };
-        RED.events.on('flows:started', onStarted);
+        onFlowsStarted(onStarted);
 
         // ---- msg input: escape hatches ----
         node.on('input', function(msg, send, done) {
@@ -353,7 +368,7 @@ module.exports = function(RED) {
                 node.eventHandler && node.eventHandler.unsubscribe('update', s.thingId, s.listener);
             }
             clearInterval(node.tickId);
-            RED.events.removeListener('flows:started', onStarted);
+            offFlowsStarted(onStarted);
         });
     }
     RED.nodes.registerType("hal2Bayes", hal2Bayes);
