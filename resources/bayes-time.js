@@ -5,7 +5,7 @@
 //   - runtime/tests: require('../resources/bayes-time')
 //
 // Everything takes an explicit Date, so the runtime passes `new Date()` and tests pass a fixed
-// instant. The container runs TZ=Europe/Stockholm, so getHours()/getDay() are local time with
+// instant. The runtime's TZ decides, so getHours()/getDay() are local time with
 // DST already applied — there is deliberately no timezone handling here.
 
 (function (root, factory) {

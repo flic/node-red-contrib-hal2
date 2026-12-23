@@ -18,7 +18,8 @@ const TYPES = {
     readonly: [{ id: 'on', name: 'On', haType: 'switch', type: 'status' }],
     fan     : [{ id: 'speed', name: 'Speed', haType: 'fan' }],
     cover   : [{ id: 'pos', name: 'Position', haType: 'cover' }],
-    scene   : [{ id: 'active', name: 'Active', haType: 'scene' }]
+    scene   : [{ id: 'active', name: 'Active', haType: 'scene' }],
+    presence: [{ id: 'home', name: 'Presence', haType: 'presence', history: true }]
 };
 
 // things: [{ id, name, room, type, classes: { itemId: class }, labels: { itemName: label } }]
@@ -104,7 +105,7 @@ const HOUSE = [
     { id: 'sov-tak',     name: 'Taklampa', room: 'Sovrum',     type: 'relay', classes: { on: 'light' } },
     { id: 'kontor-tak',  name: 'Taklampa', room: 'Kontor',     type: 'relay' },               // nobody said what it drives
     { id: 'kok-kaffe',   name: 'Eluttag Kaffemaskin', room: 'Kök', type: 'relay', classes: { on: 'appliance' } },
-    { id: 'maja-fonster', name: 'Fönster',   room: 'Maja',       type: 'dimmable' },
+    { id: 'mat-fonster', name: 'Fönster',   room: 'Matsal',       type: 'dimmable' },
     { id: 'var-fonster', name: 'Fönster 1', room: 'Vardagsrum', type: 'dimmable' },
     { id: 'hall-dubbel', name: 'Dubbelbrytare', room: 'Hall', type: 'dual', classes: { on1: 'light', on2: 'light' },
       labels: { On1: 'Hyllbelysning', On2: 'Spegellampa' } },
@@ -139,7 +140,7 @@ describe('set_light reaches the lamp that was asked for', function () {
 
     it('prefers the lamp whose whole name was given', async function () {
         await house.call('set_light', { name: 'fönster', on: true });
-        assert.deepStrictEqual(house.sent, [['maja-fonster', 'on', true]]);
+        assert.deepStrictEqual(house.sent, [['mat-fonster', 'on', true]]);
     });
 
     it('still takes an id', async function () {
@@ -175,7 +176,7 @@ describe('set_light reaches the lamp that was asked for', function () {
         const out = await house.call('set_light', { name: 'finns inte', on: true });
         assert.strictEqual(out.error, 'No matching light found');
         assert.deepStrictEqual(out.available.map(a => a.id),
-            ['kok-tak', 'sov-tak', 'maja-fonster', 'var-fonster', 'hall-dubbel']);
+            ['kok-tak', 'sov-tak', 'mat-fonster', 'var-fonster', 'hall-dubbel']);
         assert.strictEqual(out.available[0].room, 'Kök');
     });
 });
@@ -221,8 +222,8 @@ const ROOMS = HOUSE.concat([
     { id: 'kok-gardin', name: 'Gardin', room: 'Kök', type: 'cover' },
     { id: 'var-gardin', name: 'Gardin', room: 'Vardagsrum', type: 'cover' },
     { id: 'sov-flakt', name: 'Takfläkt', room: 'Sovrum', type: 'fan' },
-    { id: 'maja-flakt1', name: 'Fläkt', room: 'Maja', type: 'relay', classes: { on: 'fan' } },
-    { id: 'maja-flakt2', name: 'Bordsfläkt', room: 'Maja', type: 'relay', classes: { on: 'fan' } }
+    { id: 'mat-flakt1', name: 'Fläkt', room: 'Matsal', type: 'relay', classes: { on: 'fan' } },
+    { id: 'mat-flakt2', name: 'Bordsfläkt', room: 'Matsal', type: 'relay', classes: { on: 'fan' } }
 ]);
 
 describe('set_light takes a room', function () {
@@ -253,7 +254,7 @@ describe('set_light takes a room', function () {
         const out = await house.call('set_light', { room: ['Kök', 'Halen'], on: false });
         assert.strictEqual(out.error, 'unknown_room');
         assert.ok(out.message.includes('Halen') && !out.message.includes('Kök'));
-        assert.deepStrictEqual(out.rooms, ['Hall', 'Kök', 'Maja', 'Sovrum', 'Ute', 'Vardagsrum']);
+        assert.deepStrictEqual(out.rooms, ['Hall', 'Kök', 'Matsal', 'Sovrum', 'Ute', 'Vardagsrum']);
         assert.deepStrictEqual(house.sent, []);
     });
 
@@ -385,9 +386,9 @@ describe('a room is enough for the other tools too', function () {
     });
 
     it('refuses when there are several', async function () {
-        const out = await house.call('control_fan', { room: 'Maja', speed: 1 });
+        const out = await house.call('control_fan', { room: 'Matsal', speed: 1 });
         assert.strictEqual(out.error, 'ambiguous_name');
-        assert.deepStrictEqual(out.matches.map(m => m.id), ['maja-flakt1', 'maja-flakt2']);
+        assert.deepStrictEqual(out.matches.map(m => m.id), ['mat-flakt1', 'mat-flakt2']);
         assert.deepStrictEqual(house.sent, []);
     });
 
@@ -468,7 +469,7 @@ describe('what tools/list says about this house', function () {
     it('names the rooms with lights, in order, and the scenes', async function () {
         house = makeHandler(ROOMS);
         const tools = await listed();
-        assert.ok(text(tools, 'set_light').includes('Rooms with lights: Hall, Kök, Maja, Sovrum, Ute, Vardagsrum.'));
+        assert.ok(text(tools, 'set_light').includes('Rooms with lights: Hall, Kök, Matsal, Sovrum, Ute, Vardagsrum.'));
         assert.ok(text(tools, 'control_cover').includes('Rooms with covers: Kök, Vardagsrum.'));
         assert.ok(text(tools, 'activate_scene').includes('Scen helgdag, Scen helgdag i morgon, Scen Natt'));
         assert.deepStrictEqual(house.listTools({ meta: true }).map(t => [t.name, t.description]),
@@ -622,5 +623,49 @@ describe('the catalog keeps its descriptions short', function () {
     it('stays within what they were cut to in 4.6.0', function () {
         const over = MCP_TOOLS.filter(t => t.description.length > 1500).map(t => t.name + ' ' + t.description.length);
         assert.deepStrictEqual(over, []);
+    });
+});
+
+describe('analyze_patterns reads what it needs from the database', function () {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    let dir, house;
+    before(function () {
+        // better-sqlite3 is optional, and built for one Node version.
+        try { new (require('better-sqlite3'))(':memory:').close(); } catch { this.skip(); }
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hal2-'));
+        const db = require('../core/historyDb')(path.join(dir, 'h.sqlite'));
+        const at = (ago, h, m) => { const d = new Date(); d.setDate(d.getDate() - ago); d.setHours(h, m, 0, 0); return d.getTime(); };
+        const put = (thing_id, item_id, state, ts, source) => db.insert({ thing_id, item_id, state, ts, source });
+        put('kaffe', 'on', false, at(41, 0, 0)); put('anna', 'home', true, at(41, 0, 0)); put('hall', 'home', false, at(41, 0, 0));
+        for (let ago = 40; ago > 0; ago--) {
+            put('kaffe', 'on', true, at(ago, 6, 40 + ago % 10)); put('kaffe', 'on', true, at(ago, 6, 55)); put('kaffe', 'on', false, at(ago, 9, ago));
+            put('anna', 'home', false, at(ago, 7, 20 + ago % 9)); put('anna', 'home', true, at(ago, 17, ago));
+            put('hall', 'home', true, at(ago, 7, 21)); put('hall', 'home', false, at(ago, 7, 25));
+        }
+        db.close();
+        house = makeHandler([
+            { id: 'kaffe', name: 'Kaffemaskin', room: 'Kök', type: 'relay' },
+            { id: 'anna', name: 'Anna', type: 'presence' },
+            { id: 'hall', name: 'Närvaro', room: 'Hall', type: 'presence' }
+        ], { historyEnabled: true, historyDbPath: path.join(dir, 'h.sqlite'), historyRetentionDays: 90 });
+    });
+    after(function () {
+        if (house) { house.close(); }
+        if (dir) { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('finds the habit and the person, and not the sensor in the hall', async function () {
+        const out = await house.call('analyze_patterns', {});
+        assert.strictEqual(out.lookback_days, 90);
+        const got = out.suggestions.filter(s => s.holds).map(s => [s.name, s.state, s.suggested_time.slice(0, 2)]);
+        assert.ok(got.some(g => g.join() === 'Kaffemaskin,true,06'), JSON.stringify(got));
+        assert.ok(got.some(g => g.join() === 'Anna,false,07'), JSON.stringify(got));
+        assert.ok(!got.some(g => g[0] === 'Närvaro'));
+    });
+
+    it('leaves the repeated values in the database', async function () {
+        const out = await house.call('analyze_patterns', {});
+        assert.strictEqual(out.analyzed_records, 2 + 40 * 4);
     });
 });

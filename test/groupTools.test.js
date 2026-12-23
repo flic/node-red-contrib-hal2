@@ -92,11 +92,11 @@ describe('group-tools groupEntry', function () {
         // The two answer different questions and only coincide for latest: the member that
         // reported most recently is rarely the one holding the minimum.
         const laundry = { id: 't1', name: 'Tvättstuga Sensor' };
-        const maja    = { id: 't2', name: 'Maja Sensor' };
+        const bedroom    = { id: 't2', name: 'Bedroom Sensor' };
         const e = gt.groupEntry(SENSORS, undefined, msToIso,
-            { value: 24.48, live: 9, members: 9, fn: 'min', source: laundry, last_changed_by: maja });
+            { value: 24.48, live: 9, members: 9, fn: 'min', source: laundry, last_changed_by: bedroom });
         assert.deepStrictEqual(e.source, laundry);
-        assert.deepStrictEqual(e.last_changed_by, maja);
+        assert.deepStrictEqual(e.last_changed_by, bedroom);
     });
 
     it('takes provenance from the maintained record when no function was asked for', function () {

@@ -3,12 +3,12 @@
 const assert = require('node:assert');
 const { convertFlows, needsConversion } = require('../resources/convert');
 
-// A location like docker01: an event handler, one standalone server with a tool and a hal2Api,
+// A location as many run it: an event handler, one standalone server with a tool and a hal2Api,
 // one embedded server with a tool, and a node that has nothing to do with MCP.
 function fixture() {
     return [
         { id: 'tab', type: 'tab', label: 'MCP' },
-        { id: 'eh', type: 'hal2EventHandler', locationName: 'Hemma', mcpServerUrl: 'https://mcp.example.com',
+        { id: 'eh', type: 'hal2EventHandler', locationName: 'Home', mcpServerUrl: 'https://mcp.example.com',
           mcpFilterHost: true, pocketidUrl: 'https://id.example.com', mcpAudience: 'https://mcp.example.com/mcp',
           mcpExtraScopes: 'mcp:read', tokenCacheTTL: 120 },
         { id: 'sa', type: 'hal2MCPServer', name: 'media', mode: 'standalone', eventHandler: 'eh', path: 'media',
@@ -83,7 +83,7 @@ describe('resources/convert', function () {
         byId(flows).eh.adminToolsEnabled = true;
         const { notes } = convertFlows(flows, { mcpServerInstalled: true });
         assert.ok(notes.some(t => t.includes('/.well-known/oauth-protected-resource/mcp/<path>') && t.includes('media')));
-        assert.ok(notes.some(t => t.includes('Admin tools') && t.includes('Hemma') && t.includes('MCP Admin')));
+        assert.ok(notes.some(t => t.includes('Admin tools') && t.includes('Home') && t.includes('MCP Admin')));
     });
 
     it('keeps a 3.x server without a path on /mcp/server, off hal2\'s own /mcp', function () {

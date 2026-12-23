@@ -321,12 +321,12 @@ describe('resolving a thing by name', function () {
 describe('a whole name wins over part of one', function () {
     const { resolveByName } = require('../core/mcp-tools');
     const DEVICES = [
-        { id: 'a', name: 'Fönster', room: 'Maja' },
+        { id: 'a', name: 'Fönster', room: 'Matsal' },
         { id: 'b', name: 'Fönster 1', room: 'Vardagsrum' },
         { id: 'c', name: 'Eluttag', room: 'Kök' },
         { id: 'd', name: 'Eluttag Julgran', room: 'Kök' },
         { id: 'e', name: 'Spotlights', room: 'Hall' },
-        { id: 'f', name: 'Spotlights', room: 'Maja' }
+        { id: 'f', name: 'Spotlights', room: 'Matsal' }
     ];
 
     it('picks the thing with exactly that name', function () {

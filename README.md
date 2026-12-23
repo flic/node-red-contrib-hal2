@@ -475,7 +475,7 @@ Items can opt in to **history logging**: when enabled on the Event handler (and 
 History powers two tools:
 
 - **`get_history`** — fetch logged values for an Item over a flexible time window: a rolling `hours` count, an explicit `from`/`to` range, or a point-in-time `at` lookup ("what was it at 08:00?"), with `offset`/`limit` paging.
-- **`analyze_patterns`** — scans the history to surface recurring routines, e.g. *"Living Room Light turns on around 07:30, 85% consistent"*, so you can spot automations worth creating.
+- **`analyze_patterns`** — finds habits, e.g. *"Anna leaves at 08:10 on weekdays"* or *"the kitchen light goes on at 06:50, 9 days of 10"*, so you can spot automations worth creating. It counts days rather than changes, tells weekdays from weekends, and leaves out what hal2 caused itself, the echoes of that, and the moments when a hub reports everything at once. Every habit is found in the first two thirds of the period and tried on the last third: `holds` says whether it still did. Presence counts for persons only: the Things tagged `person`, or, when none is tagged, every Thing with a `presence` Item that has no room and is not tagged `device`.
 
 ## Bayes node
 
@@ -587,7 +587,7 @@ closes.
 **Put the event first and the conditions after.** Trigger on what actually happens at a point
 in time — usually the door — and use a condition step to ask what was true at that moment:
 
-> *When the front door is true, on a full cycle — and iPhone Fredrik is true, now →
+> *When the front door is true, on a full cycle — and iPhone Anna is true, now →
 > makes it true, decisive*
 
 Written this way the rule does not care whether the phone appeared thirty seconds or thirty
@@ -596,7 +596,7 @@ here — the identity check falls out of the condition, with no special logic. I
 slow to report, *now or soon* makes the step wait rather than fail. Only a step that needs the
 *change* itself — leaving — uses *on change*:
 
-> *When the front door on a full cycle, then iPhone Fredrik is false, on change, within
+> *When the front door on a full cycle, then iPhone Anna is false, on change, within
 > 5 min → makes it false, certain*
 
 ### Strengths and the share scale

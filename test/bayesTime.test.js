@@ -3,7 +3,7 @@ const assert = require('node:assert');
 const t = require('../resources/bayes-time');
 
 // Fixed instants in local time. 2026-07-27 is a Monday, so +n days walks the week.
-// Note the container runs TZ=Europe/Stockholm; these Dates are constructed in local time
+// These Dates are constructed in local time
 // exactly as the runtime's `new Date()` would be.
 const at = (dayOffset, hh, mm) => new Date(2026, 6, 27 + dayOffset, hh, mm, 0);
 const MON = 0, TUE = 1, FRI = 4, SAT = 5, SUN = 6;

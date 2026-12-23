@@ -314,9 +314,16 @@ module.exports = function(RED) {
             historyDb.queryHistory(thingid, itemid, fromMs, toMs, cb);
         };
 
-        node.queryHistoryAll = function (fromMs, toMs, cb) {
-            if (!historyDb) { cb(null, []); return; }
-            historyDb.queryHistoryAll(fromMs, toMs, cb);
+        // The changes of the given [thingId, itemId] pairs, in time order. One item at a time, with the event
+        // loop in between: read in one go, a month of a real house stopped Node-RED for eight seconds.
+        node.queryHistoryChanges = async function (pairs, fromMs, toMs) {
+            const out = [];
+            for (const [thingId, itemId] of pairs) {
+                if (!historyDb) { break; }
+                for (const rec of historyDb.queryChanges(thingId, itemId, fromMs, toMs)) { out.push(rec); }
+                await new Promise(resolve => setImmediate(resolve));
+            }
+            return out.sort((a, b) => a.ts - b.ts);
         };
 
         node.publishLog = function (payload) {
@@ -1996,31 +2003,34 @@ module.exports = function(RED) {
                         if (!historyDb) {
                             return toolOk(JSON.stringify({ error: 'History is not enabled on this event handler' }));
                         }
-                        const days           = Math.max(1, Math.min(365, Number(args.days)            || 30));
+                        const days           = Math.max(1, Math.min(365, Number(args.days)            || 90));
                         const windowMinutes  = Math.max(5, Math.min(120, Number(args.window_minutes)  || 30));
                         const threshold      = Math.max(0, Math.min(1,   Number(args.threshold)       || 0.7));
-                        const minOccurrences = Math.max(1,               Number(args.min_occurrences) || 2);
+                        const minOccurrences = Math.max(1,               Number(args.min_occurrences) || 5);
                         const numericPrecision = Math.max(1, Math.min(6, Number(args.numeric_precision) || 2));
                         const fromMs         = Date.now() - days * 24 * 3600000;
 
+                        const states = getAllStates();
+                        const options = {
+                            windowMinutes, threshold, minOccurrences, numericPrecision,
+                            includeSensors : args.include_sensors === true,
+                            includeInternal: args.include_internal === true,
+                            persons        : analyzePatterns.personsOf(states)
+                        };
                         const thingNameMap = new Map();
-                        for (const d of getAllStates()) {
+                        const pairs = [];
+                        for (const d of states) {
                             const itemMap = new Map();
                             for (const itm of d.items) {
                                 itemMap.set(itm.item_id, { item_name: itm.item_name, ha_type: itm.ha_type });
+                                if (analyzePatterns.isAnalyzed(d.id, itm.item_id, itm.ha_type, options)) { pairs.push([d.id, itm.item_id]); }
                             }
-                            thingNameMap.set(d.id, { name: d.name, items: itemMap });
+                            thingNameMap.set(d.id, { name: d.name, room: d.room, items: itemMap });
                         }
 
                         try {
-                            const docs = await new Promise((resolve, reject) => {
-                                node.queryHistoryAll(fromMs, Date.now(), (err, d) => err ? reject(err) : resolve(d));
-                            });
-                            const result = analyzePatterns(docs, thingNameMap, {
-                                windowMinutes, threshold, minOccurrences, numericPrecision,
-                                includeSensors : args.include_sensors === true,
-                                includeInternal: args.include_internal === true
-                            });
+                            const docs = await node.queryHistoryChanges(pairs, fromMs, Date.now());
+                            const result = analyzePatterns(docs, thingNameMap, options);
                             result.lookback_days = days;
                             node.status({ fill: 'green', shape: 'dot', text: 'ready' });
                             return toolOk(JSON.stringify(result));

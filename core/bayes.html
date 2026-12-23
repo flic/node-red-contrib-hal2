@@ -174,13 +174,13 @@
     stood open is accepted when it closes.</p>
     <p><b>Put the event first and the conditions after.</b> Trigger on the thing that actually happens
     at a point in time &mdash; usually a door &mdash; and use a condition step to ask what was true at
-    that moment: <i>"When the front door is true &#8231; on a full cycle &mdash; and iPhone Fredrik is
+    that moment: <i>"When the front door is true &#8231; on a full cycle &mdash; and iPhone Anna is
     true &#8231; now &rarr; makes it true"</i>. Written that way the rule does not care whether the
     phone appeared thirty seconds or thirty minutes earlier, and it never fires for somebody else's
     arrival, because their phone is not here. If that sensor is slow to report, use <b>now or soon</b>
     so the step waits instead of failing &mdash; "soon" being the step's own <i>within N s</i>. A step
     that needs the change itself &mdash; leaving &mdash; uses <b>on change</b>: <i>"When the front door
-    is true &#8231; on a full cycle, then iPhone Fredrik is false &#8231; on change, within 5 min
+    is true &#8231; on a full cycle, then iPhone Anna is false &#8231; on change, within 5 min
     &rarr; makes it false, certain"</i>.</p>
 
     <h3>Strengths and the share scale</h3>

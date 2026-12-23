@@ -25,7 +25,6 @@ module.exports = function createHistoryDb(dbPath) {
 
     const stmtInsert    = db.prepare('INSERT INTO history (thing_id, item_id, state, ts, source) VALUES (?, ?, ?, ?, ?)');
     const stmtQuery     = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
-    const stmtQueryAll  = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE ts>=? AND ts<=? ORDER BY ts ASC');
     const stmtPrune     = db.prepare('DELETE FROM history WHERE ts < ?');
 
     function parseRow(row) {
@@ -42,9 +41,15 @@ module.exports = function createHistoryDb(dbPath) {
             try   { cb(null, stmtQuery.all(thingId, itemId, fromMs, toMs).map(parseRow)); }
             catch (e) { cb(e); }
         },
-        queryHistoryAll(fromMs, toMs, cb) {
-            try   { cb(null, stmtQueryAll.all(fromMs, toMs).map(parseRow)); }
-            catch (e) { cb(e); }
+        // What analyze_patterns needs of one item: its changes, and every record hal2 caused, since a repeated
+        // command still explains what follows it. Row by row, because a sensor-heavy period has millions.
+        queryChanges(thingId, itemId, fromMs, toMs) {
+            const out = [];
+            let last;
+            for (const row of stmtQuery.iterate(thingId, itemId, fromMs, toMs)) {
+                if (row.state !== last || row.source === 'hal2') { last = row.state; out.push(parseRow(row)); }
+            }
+            return out;
         },
         prune(beforeMs) {
             return stmtPrune.run(beforeMs).changes;

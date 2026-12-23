@@ -318,7 +318,7 @@ describe('group-aggregate functionsForHaType', function () {
 describe('group-aggregate valueSource', function () {
     // Which member the value came from, for the functions where one member owns it.
     const m = (state, updatedAt, name) => ({ state, updatedAt, name: name });
-    const TEMPS = [m(24.48, 100, 'Laundry'), m(26.87, 300, 'Kitchen'), m(25.44, 200, 'Maja')];
+    const TEMPS = [m(24.48, 100, 'Laundry'), m(26.87, 300, 'Kitchen'), m(25.44, 200, 'Bedroom')];
 
     it('names the extreme for min and max', function () {
         assert.strictEqual(ga.valueSource('min', TEMPS).name, 'Laundry');

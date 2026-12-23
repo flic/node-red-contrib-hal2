@@ -97,25 +97,25 @@ describe('lib/httpGuards hostFilter', function () {
     });
 
     it('runs the route when the Host header matches', function () {
-        const mw = hostFilter('mcp.furtenbach.se');
-        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.furtenbach.se' } })), undefined);
+        const mw = hostFilter('mcp.example.com');
+        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.example.com' } })), undefined);
     });
 
     it('skips to the next route when the Host header does not match', function () {
-        const mw = hostFilter('mcp.furtenbach.se');
-        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'other.furtenbach.se' } })), 'route');
+        const mw = hostFilter('mcp.example.com');
+        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'other.example.com' } })), 'route');
         assert.strictEqual(runHost(mw, mockReq({ headers: {} })), 'route');   // missing host
     });
 
     it('matches host case-insensitively', function () {
-        const mw = hostFilter('MCP.Furtenbach.SE');
-        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.furtenbach.se' } })), undefined);
+        const mw = hostFilter('MCP.Example.COM');
+        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.example.com' } })), undefined);
     });
 
     it('treats the port as part of the host', function () {
-        const mw = hostFilter('mcp.furtenbach.se:8443');
-        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.furtenbach.se:8443' } })), undefined);
-        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.furtenbach.se' } })), 'route');
+        const mw = hostFilter('mcp.example.com:8443');
+        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.example.com:8443' } })), undefined);
+        assert.strictEqual(runHost(mw, mockReq({ headers: { host: 'mcp.example.com' } })), 'route');
     });
 });
 

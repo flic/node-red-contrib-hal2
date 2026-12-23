@@ -102,11 +102,11 @@ describe('hal2Thing metadata mappings', function () {
     it('routes a matching topic into metadata, flattened under the mapping key', function () {
         const { node } = makeThing(esphomeType(), thingConfig);
         node._input({ topic: 'esphome/kontor/device/wifi',
-                      payload: { ip: '192.168.240.182', ssid: 'ftb-iot', bssid: 'AC:8B:A9:26:5F:09', rssi: -85 } });
+                      payload: { ip: '192.0.2.10', ssid: 'iot', bssid: '02:00:00:00:00:01', rssi: -85 } });
         assert.deepStrictEqual(node.getMetadata(), {
-            'wifi.ip': '192.168.240.182',
-            'wifi.ssid': 'ftb-iot',
-            'wifi.bssid': 'AC:8B:A9:26:5F:09'
+            'wifi.ip': '192.0.2.10',
+            'wifi.ssid': 'iot',
+            'wifi.bssid': '02:00:00:00:00:01'
         });
     });
 
@@ -207,7 +207,7 @@ describe('hal2Thing — the room on the emitted thing block', function () {
     // handler. That is the same contract get_all_states follows, and for the same reason — an id
     // is an editor concern.
     const wifi = { topic: 'esphome/kontor/device/wifi',
-                   payload: { ip: '10.0.0.5', ssid: 'ftb-iot', bssid: 'AC:8B:A9:26:5F:09', rssi: -60 } };
+                   payload: { ip: '10.0.0.5', ssid: 'iot', bssid: '02:00:00:00:00:01', rssi: -60 } };
 
     function emit(opts, cfg) {
         const { node, published } = makeThing(esphomeType(),

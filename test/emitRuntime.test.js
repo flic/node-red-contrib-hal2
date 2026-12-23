@@ -132,10 +132,10 @@ describe('core/emit.js — envelope shape', function () {
     it('includes site only when the Event handler has a Location set', function () {
         const withSite = makeEmit(
             { filters: [{ scope: 'all', target: '', item: '', mode: 'update' }] },
-            lampRegistry({ eventHandler: { locationName: 'Hemma' } })
+            lampRegistry({ eventHandler: { locationName: 'Home' } })
         );
         withSite.node.listener('tt1', 't1', '2', thingEvent());
-        assert.strictEqual(withSite.sent[0].payload.site, 'Hemma');
+        assert.strictEqual(withSite.sent[0].payload.site, 'Home');
 
         const noSite = makeEmit(
             { filters: [{ scope: 'all', target: '', item: '', mode: 'update' }] },
@@ -275,10 +275,10 @@ describe('core/emit.js — msg.topic', function () {
     it('fills the default template from site/room/thing/item', function () {
         const { node, sent } = makeEmit(
             { filters: [{ scope: 'all', target: '', item: '', mode: 'update' }] },
-            lampRegistry({ eventHandler: { locationName: 'Hemma' } })
+            lampRegistry({ eventHandler: { locationName: 'Home' } })
         );
         node.listener('tt1', 't1', '2', thingEvent());
-        assert.strictEqual(sent[0].topic, 'hal2/hemma/event/kitchen/lamp/brightness');
+        assert.strictEqual(sent[0].topic, 'hal2/home/event/kitchen/lamp/brightness');
     });
 
     it('placeholders a missing segment with "_" instead of collapsing it, keeping topic depth constant', function () {
@@ -304,10 +304,10 @@ describe('core/emit.js — msg.topic', function () {
     it('uses the group name and ha_type for <thing>/<item> on a group event', function () {
         const { node, sent } = makeEmit(
             { filters: [{ scope: 'group', target: 'grp1', item: '', mode: 'update' }] },
-            { eventHandler: { locationName: 'Hemma', groups: [{ id: 'grp1', name: 'Lights', haType: 'light', aggregate: 'any' }] } }
+            { eventHandler: { locationName: 'Home', groups: [{ id: 'grp1', name: 'Lights', haType: 'light', aggregate: 'any' }] } }
         );
         node.listener(null, 'grp1', 'grp1', groupEvent());
-        assert.strictEqual(sent[0].topic, 'hal2/hemma/event/_/lights/light');
+        assert.strictEqual(sent[0].topic, 'hal2/home/event/_/lights/light');
     });
 
     it('honours a custom topic template, tokens in any order or repeated', function () {

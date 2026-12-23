@@ -1,13 +1,32 @@
 'use strict';
+// Finds habits in the history: a value that changes at about the same time on most of the days it changes at
+// all around that time. Tried on 90 days of a real house, which is where the rules below come from:
+//
+// - Days are counted, not changes. A lamp switched ten times one evening is one evening.
+// - A habit is found in the first two thirds of the period and tried on the last third, which it was not found
+//   in. Searching many devices, states and times always finds some that fit by chance; those do not hold.
+// - What follows a hal2 command on the same thing is an echo, whoever the device says it came from. Most
+//   changes marked external are.
+// - When many things change in the same moment it is a hub that reports, not a person.
 
+// What is measured rather than done. A person's presence is the exception, see `persons`.
 const EXCLUDED_HA_TYPES = new Set([
-    'temperature', 'humidity', 'battery', 'binary_sensor',
-    'presence', 'room', 'water leak',
-    'illuminance', 'power', 'pressure', 'depth'
+    'temperature', 'humidity', 'battery', 'binary_sensor', 'presence', 'room', 'water leak',
+    'illuminance', 'power', 'pressure', 'depth', 'motion', 'occupancy',
+    'signal_strength', 'signal strength', 'rssi', 'linkquality', 'energy', 'voltage', 'current', 'timestamp'
 ]);
 
-const DEBOUNCE_MS = 5000;
-const STALE_MS    = 30 * 24 * 3600000;
+const DAY_MIN        = 1440;
+const DAY_MS         = 86400000;
+const STALE_MS       = 30 * DAY_MS;
+const ECHO_MS        = 15000;   // how long after a hal2 command a change on the same thing is its echo
+const BURST_MS       = 2000;
+const BURST_THINGS   = 5;
+const STEP           = 5;       // minutes between the windows that are tried
+const NEAR           = 360;     // the part of the day, in minutes, that a window is compared with
+const MIN_LIFT       = 2;       // times more often than the rest of the day would give by chance
+const MAX_PER_STATE  = 3;
+const MAX_STATES     = 12;      // more distinct values than this is a measurement, whatever it is called
 
 function normaliseState(state) {
     if (state === 'on'  || state === 'true')  return true;
@@ -36,145 +55,231 @@ function quantizeState(state, sigFigs) {
     return norm;
 }
 
-function bucketToTime(bucketIdx, windowMinutes) {
-    const totalMinutes = bucketIdx * windowMinutes;
-    const h = Math.floor(totalMinutes / 60) % 24;
-    const m = totalMinutes % 60;
-    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+function clock(minutes) {
+    const m = ((Math.round(minutes) % DAY_MIN) + DAY_MIN) % DAY_MIN;
+    return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
 }
 
-module.exports = function analyzePatterns(docs, thingNameMap, opts) {
-    const windowMinutes  = opts.windowMinutes  || 30;
-    const threshold      = opts.threshold      || 0.7;
-    const minOccurrences = opts.minOccurrences || 2;
-    const includeInternal = opts.includeInternal === true;
-    const numericPrecision = Number.isFinite(opts.numericPrecision) ? Math.max(1, Math.min(6, opts.numericPrecision)) : 2;
-    const excludeTypes   = opts.includeSensors ? new Set() : EXCLUDED_HA_TYPES;
+// Minutes since 1970 on the local clock: a habit follows the clock on the wall through a DST change.
+function localMinute(ts) {
+    const d = new Date(ts);
+    return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 60000 + d.getHours() * 60 + d.getMinutes();
+}
+const DAY_KINDS = {
+    all     : () => true,
+    weekdays: day => { const w = (day + 4) % 7; return w >= 1 && w <= 5; },   // day 0 was a Thursday
+    weekend : day => { const w = (day + 4) % 7; return w === 0 || w === 6; }
+};
+const round2 = x => Math.round(x * 100) / 100;
+const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 
-    let excludedInternal = 0;
+// Whether an item is worth reading for this at all: what is asked of the database, too.
+function isAnalyzed(thingId, itemId, haType, opts) {
+    if (itemId === '1') return false;
+    if (opts.includeSensors) return true;
+    const type = String(haType || '').toLowerCase();
+    if (type === 'presence') return !!(opts.persons && opts.persons.has(thingId));
+    return !EXCLUDED_HA_TYPES.has(type);
+}
 
-    // Phase 1: group records by series key
-    const seriesMap = new Map();
+// How the changes fall around one window: the days with a change inside it, and the days with one within
+// NEAR of its middle. The day is the one the window starts in, so a habit around midnight is one habit.
+function around(minutes, start, width, keep) {
+    const from = start + width / 2 - NEAR / 2;
+    const hit = new Set(), near = new Set(), offsets = [];
+    let inside = 0;
+    for (const m of minutes) {
+        const day = Math.floor((m - from) / DAY_MIN);
+        if (!keep(day)) continue;
+        const off = m - from - day * DAY_MIN;
+        if (off >= NEAR) continue;
+        near.add(day);
+        const o = off - (NEAR - width) / 2;
+        if (o >= 0 && o < width) { inside++; if (!hit.has(day)) offsets.push(o); hit.add(day); }
+    }
+    return { hit, near, offsets, inside };
+}
+
+function habitsOf(minutes, kindName, days, split, opts) {
+    const kind = DAY_KINDS[kindName];
+    const width = opts.windowMinutes;
+    const total = [...days].filter(kind).length;
+    const learnDays = [...days].filter(d => kind(d) && d < split).length;
+    if (!learnDays) return [];
+    const learn = minutes.filter(m => m < split * DAY_MIN && kind(Math.floor(m / DAY_MIN)));
+    if (learn.length < opts.minOccurrences) return [];
+
+    const found = [];
+    const starts = new Set(learn.map(m => Math.floor((m % DAY_MIN) / STEP) * STEP));
+    for (const s of [...starts]) starts.add((s - STEP * Math.floor(width / STEP / 2) + DAY_MIN) % DAY_MIN);
+    for (const start of starts) {
+        const a = around(learn, start, width, d => kind(d) && d < split);
+        if (a.hit.size < opts.minOccurrences) continue;
+        const consistency = a.hit.size / a.near.size;
+        if (consistency < opts.threshold) continue;
+        const elsewhere = Math.max(0, learn.length - a.inside) / (DAY_MIN - width) / learnDays;
+        const byChance = 1 - Math.exp(-elsewhere * width);
+        if (a.hit.size / learnDays < MIN_LIFT * byChance) continue;
+        found.push({ start, score: a.hit.size * consistency });
+    }
+    found.sort((x, y) => y.score - x.score || x.start - y.start);
+
+    const kept = [];
+    for (const f of found) {
+        if (kept.length >= MAX_PER_STATE) break;
+        const apart = k => { const d = Math.abs(k.start - f.start); return Math.min(d, DAY_MIN - d); };
+        if (kept.some(k => apart(k) < NEAR / 2)) continue;
+        kept.push(f);
+    }
+    return kept.map(({ start }) => {
+        const all    = around(minutes, start, width, kind);
+        const recent = around(minutes, start, width, d => kind(d) && d >= split);
+        const offs   = all.offsets.sort((x, y) => x - y);
+        const median = percentile(offs, 0.5);
+        const recentShare = recent.near.size ? recent.hit.size / recent.near.size : 0;
+        return {
+            start,
+            days           : kindName,
+            suggested_time : clock(start + median),
+            consistency    : round2(all.hit.size / all.near.size),
+            coverage       : round2(all.hit.size / total),
+            occurrences    : all.hit.size,
+            total_in_period: all.near.size,
+            spread_minutes : Math.round(percentile(offs, 0.9) - percentile(offs, 0.1)),
+            clockwork      : offs.filter(o => Math.abs(o - median) <= 1).length >= 0.8 * offs.length,
+            recent         : { days: recent.near.size, consistency: round2(recentShare) },
+            holds          : recent.near.size >= 3 && recentShare >= opts.threshold
+        };
+    });
+}
+
+// The things whose presence is a person's: those tagged person. Where nobody has tagged any, those with a
+// presence item and no room, unless tagged device: a sensor sits in a room, and a phone is not its owner.
+function personsOf(devices) {
+    const present = devices.filter(d => d.items.some(i => String(i.ha_type || '').toLowerCase() === 'presence'));
+    const tagged = (d, tag) => [d, ...d.items].some(x => (x.tags || []).some(t => String(t).toLowerCase() === tag));
+    const said = present.filter(d => tagged(d, 'person'));
+    return new Set((said.length ? said : present.filter(d => !d.room && !tagged(d, 'device'))).map(d => d.id));
+}
+
+// docs: records in time order, { thing_id, item_id, state, ts, source }. thingNameMap: id → { name, items }.
+// opts.persons: the ids of the things that are persons, whose presence is a habit and not a sensor's reading.
+function analyzePatterns(docs, thingNameMap, options) {
+    const o = options || {};
+    const opts = {
+        windowMinutes   : o.windowMinutes  || 30,
+        threshold       : o.threshold      || 0.7,
+        minOccurrences  : o.minOccurrences || 5,
+        includeInternal : o.includeInternal === true,
+        includeSensors  : o.includeSensors === true,
+        numericPrecision: Number.isFinite(o.numericPrecision) ? Math.max(1, Math.min(6, o.numericPrecision)) : 2,
+        persons         : o.persons,
+        now             : o.now || Date.now()
+    };
+
+    // Changes per item, and what caused them.
+    const series = new Map();
+    const commanded = new Map();
+    const covered = new Set();
+    const changes = [];
+    let excludedInternal = 0, excludedEchoes = 0;
     for (const doc of docs) {
-        const thingInfo = thingNameMap.get(doc.thing_id);
-        if (!thingInfo) continue;
-        const itemInfo = thingInfo.items.get(doc.item_id);
-        if (!itemInfo) continue;
-        if (doc.item_id === '1') continue;
-        if (excludeTypes.has(itemInfo.ha_type)) continue;
+        covered.add(Math.floor(localMinute(doc.ts) / DAY_MIN));
+        const thing = thingNameMap.get(doc.thing_id);
+        const item = thing && thing.items.get(doc.item_id);
+        if (!item || !isAnalyzed(doc.thing_id, doc.item_id, item.ha_type, opts)) continue;
         if (doc.state === null || doc.state === undefined || doc.state === 'no value') continue;
 
-        const src = doc.source || 'external';
-        if (!includeInternal && (src === 'hal2' || src === 'heartbeat')) {
-            excludedInternal++;
+        const key = doc.thing_id + '::' + doc.item_id;
+        let s = series.get(key);
+        const state = quantizeState(doc.state, opts.numericPrecision);
+        const source = doc.source || 'external';
+        if (source === 'hal2') commanded.set(doc.thing_id, doc.ts);
+        if (!s) {
+            // The first value says how it was, not that it changed.
+            series.set(key, { thing, item, id: doc.thing_id, item_id: doc.item_id, state, lastTs: doc.ts, states: new Set([state]) });
             continue;
         }
-
-        const key = doc.thing_id + '::' + doc.item_id;
-        if (!seriesMap.has(key)) {
-            seriesMap.set(key, { thingInfo, itemInfo, id: doc.thing_id, item_id: doc.item_id, ha_type: itemInfo.ha_type, records: [] });
+        s.lastTs = doc.ts;
+        if (state === s.state) continue;
+        s.state = state;
+        s.states.add(state);
+        if (!opts.includeInternal) {
+            if (source === 'hal2' || source === 'heartbeat') { excludedInternal++; continue; }
+            if (doc.ts - (commanded.get(doc.thing_id) || -Infinity) <= ECHO_MS) { excludedEchoes++; continue; }
         }
-        seriesMap.get(key).records.push({ ts: doc.ts, state: doc.state });
+        changes.push({ s, state, ts: doc.ts });
     }
 
-    // Phase 2: detect transitions per series, collect stale items
-    const transitions = [];
-    const staleItems  = [];
-    const nowMs       = Date.now();
+    // A burst: many things within the same two seconds.
+    let excludedBursts = 0;
+    const keep = [];
+    for (let i = 0, from = 0, to = 0; i < changes.length; i++) {
+        while (changes[i].ts - changes[from].ts > BURST_MS) from++;
+        while (to < changes.length && changes[to].ts - changes[i].ts <= BURST_MS) to++;
+        const things = new Set();
+        for (let j = from; j < to && things.size < BURST_THINGS; j++) things.add(changes[j].s.id);
+        if (things.size >= BURST_THINGS) excludedBursts++;
+        else keep.push(changes[i]);
+    }
 
-    for (const series of seriesMap.values()) {
-        const { records, id, item_id, ha_type, thingInfo, itemInfo } = series;
-        if (!records.length) continue;
+    const byState = new Map();
+    for (const c of keep) {
+        if (!opts.includeSensors && c.s.states.size > MAX_STATES) continue;
+        const key = c.s.id + '::' + c.s.item_id + '::' + String(c.state);
+        if (!byState.has(key)) byState.set(key, { s: c.s, state: c.state, minutes: [] });
+        byState.get(key).minutes.push(localMinute(c.ts));
+    }
 
-        const lastTs = records[records.length - 1].ts;
-        if (lastTs < nowMs - STALE_MS) {
+    const dayList = [...covered].sort((a, b) => a - b);
+    const split = dayList.length ? dayList[Math.floor(dayList.length * 2 / 3)] : 0;
+    const suggestions = [];
+    for (const { s, state, minutes } of byState.values()) {
+        // Weekdays or weekends only when that says clearly more than every day does.
+        const picked = [];
+        const candidates = Object.keys(DAY_KINDS).flatMap(k => habitsOf(minutes, k, covered, split, opts))
+            .map(h => ({ h, score: h.consistency * h.coverage * (h.days === 'all' ? 1.15 : 1) }))
+            .sort((a, b) => b.score - a.score);
+        for (const { h } of candidates) {
+            const same = p => { const d = Math.abs(p.start - h.start); return Math.min(d, DAY_MIN - d) < NEAR / 2; };
+            const overlaps = p => same(p) && (p.days === 'all' || h.days === 'all' || p.days === h.days);
+            if (h.consistency >= opts.threshold && picked.length < MAX_PER_STATE && !picked.some(overlaps)) picked.push(h);
+        }
+        for (const h of picked) {
+            const out = Object.assign({
+                id: s.id, name: s.thing.name, room: s.thing.room || undefined, item_id: s.item_id,
+                item_name: s.item.item_name, ha_type: s.item.ha_type, state
+            }, h);
+            delete out.start;
+            suggestions.push(out);
+        }
+    }
+    suggestions.sort((a, b) => b.holds - a.holds || b.consistency * b.coverage - a.consistency * a.coverage
+        || b.occurrences - a.occurrences);
+
+    const staleItems = [];
+    for (const s of series.values()) {
+        if (s.lastTs < opts.now - STALE_MS) {
             staleItems.push({
-                id,
-                name        : thingInfo.name,
-                item_id,
-                item_name         : itemInfo.item_name,
-                last_seen_days_ago: Math.floor((nowMs - lastTs) / 86400000)
+                id: s.id, name: s.thing.name, item_id: s.item_id, item_name: s.item.item_name,
+                last_seen_days_ago: Math.floor((opts.now - s.lastTs) / DAY_MS)
             });
         }
-
-        let prevState;
-        let prevTs = 0;
-
-        for (const rec of records) {
-            const state = quantizeState(rec.state, numericPrecision);
-            if (state === prevState && rec.ts - prevTs < DEBOUNCE_MS) continue;
-            if (state !== prevState) {
-                transitions.push({
-                    id,
-                    item_id,
-                    ha_type,
-                    name: thingInfo.name,
-                    item_name : itemInfo.item_name,
-                    state,
-                    ts        : rec.ts
-                });
-                prevState = state;
-                prevTs    = rec.ts;
-            }
-        }
     }
-
-    // Phase 3: bucket transitions by time-of-day
-    const bucketMap = new Map();
-    for (const t of transitions) {
-        const d = new Date(t.ts);
-        const minutesSinceMidnight = d.getHours() * 60 + d.getMinutes();
-        const bucketIdx = Math.floor(minutesSinceMidnight / windowMinutes);
-        const bkey = t.id + '::' + t.item_id + '::' + String(t.state) + '::' + bucketIdx;
-        if (!bucketMap.has(bkey)) {
-            bucketMap.set(bkey, { meta: t, bucketIdx, count: 0 });
-        }
-        bucketMap.get(bkey).count++;
-    }
-
-    // Phase 4: aggregate totals per (thing, item, state)
-    const totalMap = new Map();
-    for (const [, bucket] of bucketMap) {
-        const { meta, bucketIdx, count } = bucket;
-        const tkey = meta.id + '::' + meta.item_id + '::' + String(meta.state);
-        if (!totalMap.has(tkey)) {
-            totalMap.set(tkey, { meta, total: 0, peakBucket: null, peakCount: 0 });
-        }
-        const group = totalMap.get(tkey);
-        group.total += count;
-        if (count > group.peakCount) {
-            group.peakCount  = count;
-            group.peakBucket = bucketIdx;
-        }
-    }
-
-    // Phase 5: filter and format
-    const suggestions = [];
-    for (const group of totalMap.values()) {
-        const consistency = group.peakCount / group.total;
-        if (consistency < threshold)      continue;
-        if (group.total < minOccurrences) continue;
-        suggestions.push({
-            id       : group.meta.id,
-            name     : group.meta.name,
-            item_id        : group.meta.item_id,
-            item_name      : group.meta.item_name,
-            ha_type        : group.meta.ha_type,
-            state          : group.meta.state,
-            suggested_time : bucketToTime(group.peakBucket, windowMinutes),
-            consistency    : Math.round(consistency * 100) / 100,
-            occurrences    : group.peakCount,
-            total_in_period: group.total
-        });
-    }
-
-    suggestions.sort((a, b) => b.consistency - a.consistency || b.occurrences - a.occurrences);
 
     return {
         analyzed_records : docs.length,
+        days_covered     : covered.size,
+        changes          : keep.length,
         excluded_internal: excludedInternal,
-        window_minutes   : windowMinutes,
+        excluded_echoes  : excludedEchoes,
+        excluded_bursts  : excludedBursts,
+        window_minutes   : opts.windowMinutes,
         suggestions,
         stale_items      : staleItems
     };
-};
+}
+
+module.exports = analyzePatterns;
+module.exports.isAnalyzed = isAnalyzed;
+module.exports.personsOf = personsOf;

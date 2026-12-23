@@ -261,22 +261,23 @@ const MCP_TOOLS = [
     },
     {
         name        : 'analyze_patterns',
-        description : 'Analyzes the history database to detect recurring behavioral patterns — ' +
-                      'e.g. "Living Room Light turns ON around 07:30, 85% consistent". ' +
-                      'Detects state transitions (actual changes), groups them into time-of-day windows, ' +
-                      'and returns suggestions sorted by consistency score. ' +
-                      'Also reports stale items (no activity in 30+ days). ' +
-                      'By default, state changes caused by hal2 itself are excluded so existing automations are not re-suggested as patterns. ' +
-                      'Requires history to be enabled on the event handler. ' +
-                      'Use when the user asks about automating routines or finding patterns in device usage.',
+        description : 'Finds habits in the history: a device that changes, or a person who leaves or comes home, at about the ' +
+                      'same time on most days, e.g. "Anna leaves at 08:10 on weekdays". Changes hal2 made itself, and their ' +
+                      'echoes, are left out, so existing automations are not suggested again. ' +
+                      'days is all, weekdays or weekend. consistency is the share of the days with that change within three ' +
+                      'hours of the time where it came within the window; coverage is the share of all such days. holds is true ' +
+                      'when it also held in the last third of the period, which it was not found in: trust those, and say so ' +
+                      'when it is false. clockwork true means it comes on the minute, so most likely another system\'s timer. ' +
+                      'Also lists items silent for 30 days or more. Requires history on the event handler. ' +
+                      'Use when the user asks about routines, habits or what to automate.',
         inputSchema : {
             type       : 'object',
             properties : {
-                days             : { type: 'number',  description: 'Lookback period in days (default: 30, max: 365)', minimum: 1, maximum: 365 },
-                window_minutes   : { type: 'number',  description: 'Time-of-day bucket size in minutes (default: 30)', minimum: 5, maximum: 120 },
-                threshold        : { type: 'number',  description: 'Minimum consistency ratio 0–1 to include a pattern (default: 0.7)', minimum: 0, maximum: 1 },
-                min_occurrences  : { type: 'integer', description: 'Minimum number of occurrences to qualify (default: 2)', minimum: 1 },
-                include_sensors  : { type: 'boolean', description: 'If true, include continuous/noisy sensors (temperature, humidity, battery, illuminance, power, pressure, depth) — default: false. co2 is always analyzed.' },
+                days             : { type: 'number',  description: 'Lookback period in days (default: 90, max: 365). A new habit needs a shorter one, e.g. 21.', minimum: 1, maximum: 365 },
+                window_minutes   : { type: 'number',  description: 'Width of the time window in minutes (default: 30)', minimum: 5, maximum: 120 },
+                threshold        : { type: 'number',  description: 'Lowest consistency 0–1 to include (default: 0.7)', minimum: 0, maximum: 1 },
+                min_occurrences  : { type: 'integer', description: 'Fewest days it must have happened on (default: 5)', minimum: 1 },
+                include_sensors  : { type: 'boolean', description: 'If true, include what is measured rather than done: motion, temperature, humidity, power and the like (default: false). Slow over a long period.' },
                 include_internal : { type: 'boolean', description: 'If true, include state changes caused by hal2 itself (default: false). Useful for debugging or verifying that automations actually run.' },
                 numeric_precision: { type: 'integer', description: 'Significant figures used to quantize numeric values before detecting transitions, suppressing micro-noise (e.g. lux 287/289/294 → 290). Default: 2. Range 1–6.', minimum: 1, maximum: 6 }
             }
