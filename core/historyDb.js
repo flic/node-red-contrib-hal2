@@ -11,7 +11,8 @@ module.exports = function createHistoryDb(dbPath) {
             item_id  TEXT    NOT NULL,
             state    TEXT,
             ts       INTEGER NOT NULL,
-            source   TEXT    NOT NULL DEFAULT 'external'
+            source   TEXT    NOT NULL DEFAULT 'external',
+            origin   TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_history_ts    ON history(ts);
         CREATE INDEX IF NOT EXISTS idx_history_thing ON history(thing_id, item_id, ts);
@@ -22,21 +23,32 @@ module.exports = function createHistoryDb(dbPath) {
         db.exec("ALTER TABLE history ADD COLUMN source TEXT NOT NULL DEFAULT 'external'");
         console.log('[hal2EventHandler] history: migrated schema — added source column');
     }
+    // Nullable and without a default, so SQLite only changes the schema and rewrites no rows.
+    if (!cols.some(c => c.name === 'origin')) {
+        db.exec('ALTER TABLE history ADD COLUMN origin TEXT');
+        console.log('[hal2EventHandler] history: migrated schema — added origin column');
+    }
 
-    const stmtInsert    = db.prepare('INSERT INTO history (thing_id, item_id, state, ts, source) VALUES (?, ?, ?, ?, ?)');
-    const stmtQuery     = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
+    const stmtInsert    = db.prepare('INSERT INTO history (thing_id, item_id, state, ts, source, origin) VALUES (?, ?, ?, ?, ?, ?)');
+    const stmtQuery     = db.prepare('SELECT thing_id, item_id, state, ts, source, origin FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
+    const stmtChanges   = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
     const stmtLatest    = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT 1');
     const stmtPrune     = db.prepare('DELETE FROM history WHERE ts < ?');
 
     function parseRow(row) {
         try   { row.state = JSON.parse(row.state); }
         catch { /* leave as string */ }
+        if (row.origin) {
+            try   { row.origin = JSON.parse(row.origin); }
+            catch { row.origin = null; }
+        }
         return row;
     }
 
     return {
         insert(rec) {
-            stmtInsert.run(rec.thing_id, rec.item_id, JSON.stringify(rec.state), rec.ts, rec.source || 'external');
+            stmtInsert.run(rec.thing_id, rec.item_id, JSON.stringify(rec.state), rec.ts, rec.source || 'external',
+                rec.origin ? JSON.stringify(rec.origin) : null);
         },
         queryHistory(thingId, itemId, fromMs, toMs, cb) {
             try   { cb(null, stmtQuery.all(thingId, itemId, fromMs, toMs).map(parseRow)); }
@@ -50,7 +62,7 @@ module.exports = function createHistoryDb(dbPath) {
             const out = [];
             const states = new Set();
             let last;
-            for (const row of stmtQuery.iterate(thingId, itemId, fromMs, toMs)) {
+            for (const row of stmtChanges.iterate(thingId, itemId, fromMs, toMs)) {
                 if (maxStates && states.size <= maxStates && states.add(row.state).size > maxStates) {
                     out.length = 0;
                     break;

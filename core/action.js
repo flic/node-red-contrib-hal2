@@ -1,5 +1,6 @@
 module.exports = function(RED) {
     var common = require("../lib/common");
+    var chainFrom = require("../lib/origin").chainFrom;
 
     function hal2Action(config) {
         RED.nodes.createNode(this,config);
@@ -81,7 +82,7 @@ module.exports = function(RED) {
                 node.status({fill:color,shape:"dot",text:numCommands + "/" + node.commandset.length});
                 if (node.passthru) { send(msg); }
                 done();
-            });
+            }, Object.assign(common.senderOf(node), chainFrom(msg)));
         });
     }
     RED.nodes.registerType("hal2Action",hal2Action);

@@ -1,4 +1,6 @@
 module.exports = function(RED) {
+    const common = require("../lib/common");
+
     function hal2Api(config) {
         RED.nodes.createNode(this, config);
         // The event handler's catalogue: its built-in tools and those flows added with tool call.
@@ -83,7 +85,8 @@ module.exports = function(RED) {
             try {
                 // wait: false — a flow commands lamps one after another, and set_light's wait for each to
                 // answer would add up.
-                const out = await target.callTool(tool, args, msg.claims || null, { wait: false });
+                const out = await target.callTool(tool, args, msg.claims || null,
+                    { wait: false, sender: common.senderOf(node) });
 
                 if (!out || out.ok !== true) {
                     return fail((out && out.message) || 'Tool call failed', out && out.code);

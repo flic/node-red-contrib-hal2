@@ -472,6 +472,18 @@ See `examples/json-api.json` for a ready-made HTTP endpoint flow.
 
 Items can opt in to **history logging**: when enabled on the Event handler (and per Item), value changes are stored in a local **SQLite** database with a configurable retention period. History requires the optional `better-sqlite3` package — install it with `npm install better-sqlite3` in your Node-RED user directory. Without it, history simply stays off and nothing breaks.
 
+**Why something changed.** What a Thing reports within a few seconds of a command (*Hal2 correlation*, 5 seconds by default) is logged with `source` `hal2`, on the commanded Item and on the Thing's others: a lamp lit by its brightness reports *On* too. An on or off against the command is somebody else's, and stays `external`. The sender is kept in the `origin` column as JSON:
+
+| `origin` | Meaning |
+|---|---|
+| `{"kind":"flow","node":"…","name":"…","flow":"…"}` | An **Action** node, with the flow it is in |
+| `{"kind":"mcp","tool":"…","sub":"…"}` | An assistant's tool call, with the login the MCP server verified |
+| `{"kind":"api","tool":"…","node":"…"}` | A **hal2Api** node |
+| `{"kind":"group","group":"…"}` | A Group with an unknown sender; otherwise the sender, with `group` added |
+| empty | A wall switch, another app or the device itself. These cannot be told apart |
+
+An **Event** node puts what set it off in `msg.hal2`: `trigger` is the Thing and Item (or the Group), and `root` is the origin that change had, when it had one. An **Action** node adds both to the origin of what it commands, so a lamp turned off by a scene leads back to whoever set the scene. A Function node that builds a new message in between breaks the chain; pass `msg.hal2` on to keep it.
+
 History powers two tools:
 
 - **`get_history`** — fetch logged values for an Item over a flexible time window: a rolling `hours` count, an explicit `from`/`to` range, or a point-in-time `at` lookup ("what was it at 08:00?"), with `offset`/`limit` paging.

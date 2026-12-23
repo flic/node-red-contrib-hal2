@@ -1,5 +1,6 @@
 module.exports = function(RED) {
     var rules = require("../lib/rules");
+    var chainOf = require("../lib/origin").chainOf;
 
     function hal2Event(config) {
         RED.nodes.createNode(this,config);
@@ -244,6 +245,8 @@ module.exports = function(RED) {
             if (node.typeSel === 'hal2Group') {
                 if (event && event.group)  { msg.group  = event.group; }
                 if (event && event.member) { msg.member = event.member; }
+                msg.hal2 = chainOf(event, Object.assign({ group: thingid },
+                    event && event.group && event.group.name ? { name: event.group.name } : {}, { value: event && event.state }));
                 node.send(msg);
                 node.debug('Event: Group '+thingid);
                 showState();
@@ -262,6 +265,9 @@ module.exports = function(RED) {
                     };
                 }
             }
+            // What started the flow, for the commands it ends in (core/action.js).
+            msg.hal2 = chainOf(event, Object.assign({ thing: thingid }, thing && thing.name ? { name: thing.name } : {},
+                { item: itemid, value: event && event.state }));
             node.send(msg);
             node.debug('Event: Id '+thingid);
             showState();

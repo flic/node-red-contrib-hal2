@@ -88,7 +88,7 @@
                     <input type="number" id="node-config-input-hal2CorrelationMs" style="width:80px" min="0" max="60000" value="5000"> ms
                 </div>
                 <div class="form-tips" style="margin-left:150px; margin-bottom:8px;">
-                    <small>When hal2 sends a command, the (thing, item) pair is marked for this time window. A following HA confirmation within the window is then logged as <code>source='hal2'</code> instead of <code>'external'</code>, so that <code>analyze_patterns</code> can filter out already-automated events. Default 5000 ms. Set to 0 to disable.</small>
+                    <small>What a Thing reports within this time after a command from hal2 is logged as <code>source='hal2'</code>, on the commanded item and the Thing's others, with the sender in <code>origin</code>. An on or off that contradicts the command stays <code>'external'</code>. <code>analyze_patterns</code> uses this to leave out what is already automated. Default 5000 ms. Set to 0 to disable.</small>
                 </div>
             </div>
         </div>

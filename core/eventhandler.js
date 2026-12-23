@@ -20,6 +20,7 @@ const { createToolGate, requiredScopeChallenge,
 const toolResult = require('../lib/tool-result');
 const groupAggregate = require('../resources/group-aggregate');
 const groupTools = require('../lib/group-tools');
+const { createCommandLedger, describeOrigin } = require('../lib/origin');
 
 // How long set_light and control_device wait for an answer. Lamps have within about a second; a model that is
 // told nothing reads them back instead, at two seconds or more a time.
@@ -221,24 +222,39 @@ module.exports = function(RED) {
         }
 
         // ── Hal2 command correlation ──────────────────────────────────────────
-        // When hal2 issues a command via publishCommand, we mark (id, item_id)
-        // for a short window. A subsequent ingress event for the same pair is then
-        // attributed to hal2 (source='hal2'), so analyze_patterns can ignore it.
+        // When hal2 issues a command via publishCommand, it is noted for a short window. What
+        // the thing reports in that window, on the commanded item or another, is then attributed
+        // to hal2 (source='hal2') and to the sender (origin), unless it contradicts the command.
+        // lib/origin.js holds the rules.
 
         const correlationCfg = Number(config.hal2CorrelationMs);
         node.hal2CorrelationMs   = Number.isFinite(correlationCfg) && correlationCfg >= 0 ? correlationCfg : 5000;
-        node.pendingHal2Commands = new Map();
+        const commandLedger = createCommandLedger(node.hal2CorrelationMs);
+        const correlationCleanupInterval = setInterval(() => commandLedger.sweep(), 60_000);
 
-        const correlationCleanupInterval = setInterval(() => {
-            const now = Date.now();
-            for (const [key, expiresAt] of node.pendingHal2Commands) {
-                if (expiresAt <= now) node.pendingHal2Commands.delete(key);
+        // A flow's id → its label. A node inside a subflow instance has the instance's id, which
+        // is named by the instance or by the subflow itself. Read once per deploy.
+        let flowNames = null;
+        const forgetFlowNames = () => { flowNames = null; };
+        RED.events.on('flows:started', forgetFlowNames);
+        const flowName = (z) => {
+            if (!flowNames) {
+                flowNames = new Map();
+                RED.nodes.eachNode(cfg => {
+                    const type = String(cfg.type || '');
+                    if (type === 'tab')                    { flowNames.set(cfg.id, cfg.label || ''); }
+                    else if (type === 'subflow')           { flowNames.set(cfg.id, cfg.name || ''); }
+                    else if (type.startsWith('subflow:')) { flowNames.set(cfg.id, cfg.name || { of: type.slice(8) }); }
+                });
             }
-        }, 60_000);
+            const found = flowNames.get(z);
+            return (found && found.of ? flowNames.get(found.of) : found) || undefined;
+        };
 
         node.on('close', () => {
             clearInterval(correlationCleanupInterval);
-            node.pendingHal2Commands.clear();
+            RED.events.removeListener('flows:started', forgetFlowNames);
+            commandLedger.clear();
         });
 
         // ── Event bus ─────────────────────────────────────────────────────────
@@ -256,49 +272,38 @@ module.exports = function(RED) {
         };
 
         // `source` says who is asking — { type, name, id, z } of the sending node, or a plain
-        // label — and rides along to the listener only so a refusal there can name the sender.
+        // label. It rides along to the listener so a refusal there can name the sender, and it
+        // becomes the origin of the change the command leads to.
         node.publishCommand = function (id, itemid, payload, source) {
             // Normalise string on/off/true/false to boolean
             if (payload === 'on'  || payload === 'true')  payload = true;
             if (payload === 'off' || payload === 'false') payload = false;
             node.debug('publishCommand: thing=' + id + ', item=' + itemid + ', payload=' + JSON.stringify(payload) + ', listeners=' + this.listenerCount("command_" + id));
 
-            // Mark this (thing, item) as hal2-driven so the incoming HA confirmation
-            // can be attributed to us. Lazy-cleanup expired markers while we're here.
-            if (node.hal2CorrelationMs > 0) {
-                const now = Date.now();
-                for (const [k, expiresAt] of node.pendingHal2Commands) {
-                    if (expiresAt <= now) node.pendingHal2Commands.delete(k);
-                }
-                node.pendingHal2Commands.set(id + '::' + itemid, now + node.hal2CorrelationMs);
-            }
-
+            commandLedger.mark(id, itemid, payload, describeOrigin(source, flowName));
             this.emit("command_" + id, itemid, payload, source);
         };
 
         node.publishUpdate = function (thingtypeid, thingid, itemid, payload, logtype) {
-            if (historyDb && thingtypeid) {
-                const thingType = RED.nodes.getNode(thingtypeid);
-                if (thingType && thingType.items) {
-                    const item = thingType.items.find(i => i.id === itemid);
-                    if (item && item.history) {
-                        if (item.historyAllUpdates || payload.state !== payload.laststate) {
-                            let source = 'external';
-                            if (logtype === 'heartbeat') {
-                                source = 'heartbeat';
-                            } else if (logtype === 'egress') {
-                                source = 'hal2';
-                            } else if (logtype === 'ingress') {
-                                const key = thingid + '::' + itemid;
-                                const expiresAt = node.pendingHal2Commands.get(key);
-                                if (expiresAt && expiresAt > Date.now()) {
-                                    source = 'hal2';
-                                    node.pendingHal2Commands.delete(key);
-                                }
-                            }
-                            historyDb.insert({ thing_id: thingid, item_id: itemid, state: payload.state, ts: Date.now(), source });
-                        }
+            const thingType = thingtypeid ? RED.nodes.getNode(thingtypeid) : null;
+            const item = thingType && thingType.items ? thingType.items.find(i => i.id === itemid) : null;
+            const changed = payload.state !== payload.laststate;
+            const logged = !!(historyDb && item && item.history && (item.historyAllUpdates || changed));
+            if (item && (changed || logged)) {
+                const cause = (logtype === 'ingress' || logtype === 'egress')
+                    ? commandLedger.match(thingid, itemid, payload.state, item.type !== 'status') : null;
+                const origin = cause && cause.origin;
+                // On the event before anyone hears it: an event node passes it on to the flow
+                // it starts, and that flow's commands then say where the chain began.
+                if (changed && origin) { payload.hal2 = { origin }; }
+                if (logged) {
+                    let source = 'external';
+                    if (logtype === 'heartbeat') {
+                        source = 'heartbeat';
+                    } else if (logtype === 'egress' || cause) {
+                        source = 'hal2';
                     }
+                    historyDb.insert({ thing_id: thingid, item_id: itemid, state: payload.state, ts: Date.now(), source, origin });
                 }
             }
             if (thingtypeid !== null) {
@@ -513,7 +518,7 @@ module.exports = function(RED) {
             return groupAggregate.functionsForHaType(def.haType);
         }
 
-        function recomputeGroup(groupId, def, groupMembers, trigger) {
+        function recomputeGroup(groupId, def, groupMembers, trigger, hal2) {
             const { samples, eligible } = groupSamples(groupMembers);
             const now = Date.now();
             const who = s => s && { id: s.id, name: s.name,
@@ -577,7 +582,8 @@ module.exports = function(RED) {
                              ...(trigger.room ? { room: trigger.room } : {}) },
                     item:  { id: trigger.item_id,  name: trigger.item_name },
                     heartbeat: trigger.heartbeat
-                }
+                },
+                ...(hal2 ? { hal2 } : {})
             };
             node.debug('Group ' + def.name + ' (' + def.aggregate + ') = ' + JSON.stringify(rec.state));
             // Emitted straight onto the bus rather than through publishUpdate: a group's
@@ -626,12 +632,12 @@ module.exports = function(RED) {
                 // throttle queue is persistent per group, so the pace holds across bursts —
                 // two rapid group commands share one rate limit instead of racing.
                 const throttle = common.createThrottledQueue(ratelimit,
-                    m => node.publishCommand(m.thing, m.item, m.payload, { type: 'group', name: def.name, id: groupId }));
+                    m => node.publishCommand(m.thing, m.item, m.payload, { type: 'group', name: def.name, id: groupId, by: m.by }));
                 // One implementation for both ways in — the bus listener below and the MCP
                 // tool — so the count the tool reports is the queue that was actually built,
                 // not an estimate from the member list. Members are resolved at send time
                 // because a thing can have gone away since the last deploy.
-                const runCommand = function (payload) {
+                const runCommand = function (payload, source) {
                     const queue = [];
                     let skipped = 0;
                     for (const m of groupMembers) {
@@ -639,7 +645,7 @@ module.exports = function(RED) {
                         if (!thing || !thing.thingType || !Array.isArray(thing.thingType.items)) { skipped += 1; continue; }
                         const item = thing.thingType.items.find(it => it.id === m.item);
                         if (!item || !commandCapableItem(item)) { skipped += 1; continue; }
-                        queue.push({ thing: m.thing, item: m.item, payload: payload });
+                        queue.push({ thing: m.thing, item: m.item, payload: payload, by: source });
                     }
                     if (queue.length) { throttle.push(queue); }
                     return { queued: queue.length, skipped: skipped };
@@ -657,7 +663,7 @@ module.exports = function(RED) {
                     };
                 };
 
-                const commandListener = function (itemid, payload) { runCommand(payload); };
+                const commandListener = function (itemid, payload, source) { runCommand(payload, source); };
                 node.subscribe('command', groupId, commandListener);
                 node.groupWirings.push({ event: 'command', id: groupId, listener: commandListener, throttle: throttle });
 
@@ -681,7 +687,7 @@ module.exports = function(RED) {
                         item_id:  itemid,  item_name:  (payload && payload.item  && payload.item.name)  || itemid,
                         heartbeat: !isMember
                     };
-                    recomputeGroup(groupId, def, groupMembers, trigger);
+                    recomputeGroup(groupId, def, groupMembers, trigger, payload && payload.hal2);
                 };
                 const uniqueThings = [...new Set(groupMembers.map(m => m.thing))];
                 for (const t of uniqueThings) {
@@ -1151,7 +1157,7 @@ module.exports = function(RED) {
                     return { error: 'Item "' + item.name + '" is read-only (status) and cannot be controlled.',
                              id: thingId, name: thing.name, available_items: thingItemsSummary(thing) };
                 }
-                node.publishCommand(thingId, itemId, value, { type: 'MCP tool', name: 'control_device' });
+                node.publishCommand(thingId, itemId, value, senderOfCall('control_device', opts));
 
                 const device = getAllStates().find(d => d.id === thingId) || {};
                 const out = Object.assign({ success: true, name: thing.name }, device.room ? { room: device.room } : {}, { item_id: itemId, value });
@@ -1358,7 +1364,16 @@ module.exports = function(RED) {
         // How a refusal lists a thing the caller could have meant.
         const placed = d => Object.assign({ id: d.id, name: d.name }, d.room ? { room: d.room } : {});
 
+        // Who a tool call's commands come from. hal2Api says which node it is; on the MCP route the
+        // login is named, and only there: `verified` is set by that route from the token it checked.
+        function senderOfCall(toolName, opts) {
+            if (opts && opts.sender) { return Object.assign({}, opts.sender, { tool: toolName }); }
+            const sub = opts && opts.verified && opts.verified.sub;
+            return Object.assign({ type: 'MCP tool', name: toolName }, sub ? { sub: String(sub) } : {});
+        }
+
         async function dispatchControlTools(toolName, args, claims, opts) {
+                    const sender = senderOfCall(toolName, opts);
                     // control_fan
                     if (toolName === 'control_fan') {
                         const allStates = getAllStates();
@@ -1389,7 +1404,7 @@ module.exports = function(RED) {
                             for (const itm of device.items) {
                                 const value = fanValue(itm, speed);
                                 if (value === undefined) { continue; }
-                                node.publishCommand(device.id, itm.item_id, value);
+                                node.publishCommand(device.id, itm.item_id, value, sender);
                                 sent.push({ item_name: itm.item_name, value: value });
                             }
                             results.push({ name: device.name, commands: sent });
@@ -1449,7 +1464,7 @@ module.exports = function(RED) {
                         const active = args.active !== undefined ? args.active : true;
                         const results = [];
                         for (const device of matched) {
-                            node.publishCommand(device.id, device.items.find(isScene).item_id, active);
+                            node.publishCommand(device.id, device.items.find(isScene).item_id, active, sender);
                             results.push({ name: device.name, active });
                         }
 
@@ -1493,7 +1508,7 @@ module.exports = function(RED) {
                             const sent = [];
                             for (const itm of device.items) {
                                 if ((itm.ha_type || '').toLowerCase() === 'cover') {
-                                    node.publishCommand(device.id, itm.item_id, position);
+                                    node.publishCommand(device.id, itm.item_id, position, sender);
                                     sent.push({ item_name: itm.item_name, value: position });
                                 }
                             }
@@ -1535,19 +1550,19 @@ module.exports = function(RED) {
                             for (const itm of device.items) {
                                 const ht = (itm.ha_type || '').toLowerCase();
                                 if (ht === 'target temperature' && args.target_temp !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.target_temp);
+                                    node.publishCommand(device.id, itm.item_id, args.target_temp, sender);
                                     sent.push({ item_name: itm.item_name, value: args.target_temp });
                                 }
                                 if (ht === 'heater' && args.heater !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.heater);
+                                    node.publishCommand(device.id, itm.item_id, args.heater, sender);
                                     sent.push({ item_name: itm.item_name, value: args.heater });
                                 }
                                 if (ht === 'circulation pump' && args.pump !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.pump);
+                                    node.publishCommand(device.id, itm.item_id, args.pump, sender);
                                     sent.push({ item_name: itm.item_name, value: args.pump });
                                 }
                                 if (ht === 'airjets' && args.airjets !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.airjets);
+                                    node.publishCommand(device.id, itm.item_id, args.airjets, sender);
                                     sent.push({ item_name: itm.item_name, value: args.airjets });
                                 }
                             }
@@ -1589,19 +1604,19 @@ module.exports = function(RED) {
                             for (const itm of device.items) {
                                 const ht = (itm.ha_type || '').toLowerCase();
                                 if (ht === 'ac mode' && args.mode !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.mode);
+                                    node.publishCommand(device.id, itm.item_id, args.mode, sender);
                                     sent.push({ item_name: itm.item_name, value: args.mode });
                                 }
                                 if (ht === 'target temperature' && args.target_temp !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.target_temp);
+                                    node.publishCommand(device.id, itm.item_id, args.target_temp, sender);
                                     sent.push({ item_name: itm.item_name, value: args.target_temp });
                                 }
                                 if (ht === 'fan mode' && args.fan_mode !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.fan_mode);
+                                    node.publishCommand(device.id, itm.item_id, args.fan_mode, sender);
                                     sent.push({ item_name: itm.item_name, value: args.fan_mode });
                                 }
                                 if (ht === 'swing mode' && args.swing_mode !== undefined) {
-                                    node.publishCommand(device.id, itm.item_id, args.swing_mode);
+                                    node.publishCommand(device.id, itm.item_id, args.swing_mode, sender);
                                     sent.push({ item_name: itm.item_name, value: args.swing_mode });
                                 }
                             }
@@ -1692,7 +1707,7 @@ module.exports = function(RED) {
                             return toolOk(JSON.stringify(refusal));
                         }
                         const send = node.groupCommanders[found.group.id];
-                        const sent = send ? send(args.value)
+                        const sent = send ? send(args.value, sender)
                                           : { queued: 0, skipped: found.group.commandMembers };
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
                         return toolOk(JSON.stringify({
@@ -1746,7 +1761,7 @@ module.exports = function(RED) {
                         for (const { device, items } of matched) {
                             const who = Object.assign(device.room ? { room: device.room } : {}, { name: device.name });
                             const { commands, did, lacks } = lightCommands(items, args);
-                            for (const c of commands) { node.publishCommand(device.id, c.item_id, c.value); }
+                            for (const c of commands) { node.publishCommand(device.id, c.item_id, c.value, sender); }
                             // One channel of a double switch: say which, the thing's name does not.
                             const label = items.length < device.items.length ? { label: items.map(i => i.label).join(', ') } : {};
                             if (commands.length) { out.sent.push(Object.assign({}, who, label, did)); }
@@ -2241,7 +2256,7 @@ module.exports = function(RED) {
                 if (method === 'tools/call') {
                     node.status({ fill: 'blue', shape: 'dot', text: params.name });
                     const out = await node.callTool(params.name, params.arguments || {}, claims,
-                        { gate: gate, validate: true });
+                        { gate: gate, validate: true, verified: claims });
                     node.status({ fill: out.ok ? 'green' : 'red', shape: 'dot', text: out.ok ? 'ready' : 'error' });
                     if (out.ok && out.content) return respond({ content: out.content });
                     if (out.ok)                return toolOk(out.text);
