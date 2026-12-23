@@ -316,11 +316,11 @@ module.exports = function(RED) {
 
         // The changes of the given [thingId, itemId] pairs, in time order. One item at a time, with the event
         // loop in between: read in one go, a month of a real house stopped Node-RED for eight seconds.
-        node.queryHistoryChanges = async function (pairs, fromMs, toMs) {
+        node.queryHistoryChanges = async function (pairs, fromMs, toMs, maxStates) {
             const out = [];
             for (const [thingId, itemId] of pairs) {
                 if (!historyDb) { break; }
-                for (const rec of historyDb.queryChanges(thingId, itemId, fromMs, toMs)) { out.push(rec); }
+                for (const rec of historyDb.queryChanges(thingId, itemId, fromMs, toMs, maxStates)) { out.push(rec); }
                 await new Promise(resolve => setImmediate(resolve));
             }
             return out.sort((a, b) => a.ts - b.ts);
@@ -2029,7 +2029,8 @@ module.exports = function(RED) {
                         }
 
                         try {
-                            const docs = await node.queryHistoryChanges(pairs, fromMs, Date.now());
+                            const docs = await node.queryHistoryChanges(pairs, fromMs, Date.now(),
+                                options.includeSensors ? 0 : analyzePatterns.MAX_STATES);
                             const result = analyzePatterns(docs, thingNameMap, options);
                             result.lookback_days = days;
                             node.status({ fill: 'green', shape: 'dot', text: 'ready' });

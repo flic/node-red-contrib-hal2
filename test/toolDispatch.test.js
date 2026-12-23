@@ -19,7 +19,9 @@ const TYPES = {
     fan     : [{ id: 'speed', name: 'Speed', haType: 'fan' }],
     cover   : [{ id: 'pos', name: 'Position', haType: 'cover' }],
     scene   : [{ id: 'active', name: 'Active', haType: 'scene' }],
-    presence: [{ id: 'home', name: 'Presence', haType: 'presence', history: true }]
+    presence: [{ id: 'home', name: 'Presence', haType: 'presence', history: true }],
+    // A type nobody has listed as a sensor's.
+    radar   : [{ id: 'dist', name: 'Distance', haType: 'other', history: true }]
 };
 
 // things: [{ id, name, room, type, classes: { itemId: class }, labels: { itemName: label } }]
@@ -641,13 +643,15 @@ describe('analyze_patterns reads what it needs from the database', function () {
         for (let ago = 40; ago > 0; ago--) {
             put('kaffe', 'on', true, at(ago, 6, 40 + ago % 10)); put('kaffe', 'on', true, at(ago, 6, 55)); put('kaffe', 'on', false, at(ago, 9, ago));
             put('anna', 'home', false, at(ago, 7, 20 + ago % 9)); put('anna', 'home', true, at(ago, 17, ago));
+            for (let i = 0; i < 5; i++) { put('radar', 'dist', ago * 10 + i, at(ago, 7, 20 + i)); }
             put('hall', 'home', true, at(ago, 7, 21)); put('hall', 'home', false, at(ago, 7, 25));
         }
         db.close();
         house = makeHandler([
             { id: 'kaffe', name: 'Kaffemaskin', room: 'Kök', type: 'relay' },
             { id: 'anna', name: 'Anna', type: 'presence' },
-            { id: 'hall', name: 'Närvaro', room: 'Hall', type: 'presence' }
+            { id: 'hall', name: 'Närvaro', room: 'Hall', type: 'presence' },
+            { id: 'radar', name: 'Radar', room: 'Hall', type: 'radar' }
         ], { historyEnabled: true, historyDbPath: path.join(dir, 'h.sqlite'), historyRetentionDays: 90 });
     });
     after(function () {
@@ -664,8 +668,8 @@ describe('analyze_patterns reads what it needs from the database', function () {
         assert.ok(!got.some(g => g[0] === 'Närvaro'));
     });
 
-    it('leaves the repeated values in the database', async function () {
+    it('reads no more than the latest value of what turns out to be a measurement', async function () {
         const out = await house.call('analyze_patterns', {});
-        assert.strictEqual(out.analyzed_records, 2 + 40 * 4);
+        assert.strictEqual(out.analyzed_records, 2 + 40 * 4 + 1);
     });
 });

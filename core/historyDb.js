@@ -25,6 +25,7 @@ module.exports = function createHistoryDb(dbPath) {
 
     const stmtInsert    = db.prepare('INSERT INTO history (thing_id, item_id, state, ts, source) VALUES (?, ?, ?, ?, ?)');
     const stmtQuery     = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
+    const stmtLatest    = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT 1');
     const stmtPrune     = db.prepare('DELETE FROM history WHERE ts < ?');
 
     function parseRow(row) {
@@ -43,12 +44,20 @@ module.exports = function createHistoryDb(dbPath) {
         },
         // What analyze_patterns needs of one item: its changes, and every record hal2 caused, since a repeated
         // command still explains what follows it. Row by row, because a sensor-heavy period has millions.
-        queryChanges(thingId, itemId, fromMs, toMs) {
+        // With maxStates, an item that takes more values than that is a measurement whatever its type says:
+        // reading stops there, and only its latest record is returned, which tells when it was last heard.
+        queryChanges(thingId, itemId, fromMs, toMs, maxStates) {
             const out = [];
+            const states = new Set();
             let last;
             for (const row of stmtQuery.iterate(thingId, itemId, fromMs, toMs)) {
+                if (maxStates && states.size <= maxStates && states.add(row.state).size > maxStates) {
+                    out.length = 0;
+                    break;
+                }
                 if (row.state !== last || row.source === 'hal2') { last = row.state; out.push(parseRow(row)); }
             }
+            if (maxStates && states.size > maxStates) { return [parseRow(stmtLatest.get(thingId, itemId, fromMs, toMs))]; }
             return out;
         },
         prune(beforeMs) {

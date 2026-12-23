@@ -13,7 +13,7 @@
 const EXCLUDED_HA_TYPES = new Set([
     'temperature', 'humidity', 'battery', 'binary_sensor', 'presence', 'room', 'water leak',
     'illuminance', 'power', 'pressure', 'depth', 'motion', 'occupancy',
-    'signal_strength', 'signal strength', 'rssi', 'linkquality', 'energy', 'voltage', 'current', 'timestamp'
+    'sensor', 'co2', 'signal_strength', 'signal strength', 'rssi', 'linkquality', 'energy', 'voltage', 'current', 'timestamp'
 ]);
 
 const DAY_MIN        = 1440;
@@ -283,3 +283,4 @@ function analyzePatterns(docs, thingNameMap, options) {
 module.exports = analyzePatterns;
 module.exports.isAnalyzed = isAnalyzed;
 module.exports.personsOf = personsOf;
+module.exports.MAX_STATES = MAX_STATES;
