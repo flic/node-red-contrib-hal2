@@ -47,6 +47,7 @@ const MCP_TOOLS = [
                       'Name the device with id or name, and the item with ha_type (e.g. "temperature"), item_name or item_id; add tag when several items share a type (e.g. "outdoor"). A device\'s name is not an item\'s name. If the item cannot be settled the error lists available_items, so no lookup is needed first. ' +
                       'Time window: hours back from now (default 24); from and to; from alone, until now; or at, the latest record at or before that moment. ' +
                       'Raw records come oldest first with ISO 8601 UTC timestamps, paged with offset and limit (default 500); total says how many there are. ' +
+                      'cause says what in the house made the change, e.g. "flow Motion / Light up, set off by PIR = true": use it to answer why something happened. Without cause it was a switch, another app, the device itself, or from before causes were kept. ' +
                       'For a long range of a NUMERIC item set bucket to "minute", "hour" or "day" (or bucket_seconds): the server returns { start, count, avg, min, max } per local-time bucket, empty ones omitted. Prefer that to averaging raw data. On/off and mode items have raw records only.',
         inputSchema : {
             type       : 'object',
@@ -263,7 +264,8 @@ const MCP_TOOLS = [
         name        : 'analyze_patterns',
         description : 'Finds habits in the history: a device that changes, or a person who leaves or comes home, at about the ' +
                       'same time on most days, e.g. "Anna leaves at 08:10 on weekdays". Changes hal2 made itself, and their ' +
-                      'echoes, are left out, so existing automations are not suggested again. ' +
+                      'echoes, are left out, so existing automations are not suggested again; what a person asked an assistant for counts. ' +
+                      'Devices hal2 can command are judged from causes_known_since only: few habits of theirs show until some weeks after it, so say that rather than that there are none. ' +
                       'days is all, weekdays or weekend. consistency is the share of the days with that change within three ' +
                       'hours of the time where it came within the window; coverage is the share of all such days. holds is true ' +
                       'when it also held in the last third of the period, which it was not found in: trust those, and say so ' +

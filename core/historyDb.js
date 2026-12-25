@@ -31,7 +31,7 @@ module.exports = function createHistoryDb(dbPath) {
 
     const stmtInsert    = db.prepare('INSERT INTO history (thing_id, item_id, state, ts, source, origin) VALUES (?, ?, ?, ?, ?, ?)');
     const stmtQuery     = db.prepare('SELECT thing_id, item_id, state, ts, source, origin FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
-    const stmtChanges   = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
+    const stmtChanges   = db.prepare('SELECT thing_id, item_id, state, ts, source, origin FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
     const stmtLatest    = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT 1');
     const stmtPrune     = db.prepare('DELETE FROM history WHERE ts < ?');
 

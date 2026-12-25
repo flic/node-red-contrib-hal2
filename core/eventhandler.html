@@ -90,6 +90,13 @@
                 <div class="form-tips" style="margin-left:150px; margin-bottom:8px;">
                     <small>What a Thing reports within this time after a command from hal2 is logged as <code>source='hal2'</code>, on the commanded item and the Thing's others, with the sender in <code>origin</code>. An on or off that contradicts the command stays <code>'external'</code>. <code>analyze_patterns</code> uses this to leave out what is already automated. Default 5000 ms. Set to 0 to disable.</small>
                 </div>
+                <div class="form-row">
+                    <label for="node-config-input-historyPersonFlows" style="width:150px"><i class="fa fa-user"></i> Person flows</label>
+                    <input type="text" id="node-config-input-historyPersonFlows" style="width:60%" placeholder="Voice, Shortcuts">
+                </div>
+                <div class="form-tips" style="margin-left:150px; margin-bottom:8px;">
+                    <small>Names of the flows that act for a person, separated by commas, such as the one a voice assistant comes in through. <code>analyze_patterns</code> counts what they do as habits. What an assistant does through the tools counts already.</small>
+                </div>
             </div>
         </div>
 
@@ -388,6 +395,7 @@
             historyDbPath:         { value: '' },
             historyRetentionDays:  { value: 30 },
             hal2CorrelationMs:     { value: 5000, validate: RED.validators.number() },
+            historyPersonFlows:    { value: '' },
             // MCP
             mcpEnabled:        { value: false },
             mcpServerName:     { value: 'hal2-mcp' },

@@ -13,6 +13,7 @@ const HANDLER = path.join(__dirname, '..', 'core', 'eventhandler.js');
 const TYPES = {
     dimmable: [{ id: 'on', name: 'On', haType: 'light', type: 'both' }, { id: 'dim', name: 'Brightness', haType: 'dimmer', type: 'both' }],
     relay   : [{ id: 'on', name: 'On', haType: 'switch', type: 'both' }],
+    logged  : [{ id: 'on', name: 'On', haType: 'switch', type: 'both', history: true }],
     mute    : [{ id: 'on', name: 'On', haType: 'light', type: 'command' }],
     dual    : [{ id: 'on1', name: 'On1', haType: 'switch', type: 'both' }, { id: 'on2', name: 'On2', haType: 'switch', type: 'both' }],
     readonly: [{ id: 'on', name: 'On', haType: 'switch', type: 'status' }],
@@ -671,5 +672,48 @@ describe('analyze_patterns reads what it needs from the database', function () {
     it('reads no more than the latest value of what turns out to be a measurement', async function () {
         const out = await house.call('analyze_patterns', {});
         assert.strictEqual(out.analyzed_records, 2 + 40 * 4 + 1);
+    });
+});
+
+describe('the history tools say what caused a change', function () {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    let dir, house;
+    const FLOW = { kind: 'flow', node: 'n', name: 'Light up', flow: 'Motion' };
+    before(function () {
+        try { new (require('better-sqlite3'))(':memory:').close(); } catch { this.skip(); }
+        dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hal2-'));
+        const db = require('../core/historyDb')(path.join(dir, 'h.sqlite'));
+        const at = (ago, h, m) => { const d = new Date(); d.setDate(d.getDate() - ago); d.setHours(h, m, 0, 0); return d.getTime(); };
+        db.insert({ thing_id: 'lampa', item_id: 'on', state: false, ts: at(31, 0, 0), source: 'external' });
+        for (let ago = 30; ago > 0; ago--) {
+            db.insert({ thing_id: 'lampa', item_id: 'on', state: true, ts: at(ago, 7, ago % 9), source: 'hal2', origin: Object.assign({}, FLOW, { flow: 'Voice' }) });
+            db.insert({ thing_id: 'lampa', item_id: 'on', state: false, ts: at(ago, 9, ago), source: ago === 1 ? 'external' : 'hal2', origin: ago === 1 ? null : FLOW });
+        }
+        db.close();
+        house = makeHandler([{ id: 'lampa', name: 'Lampa', room: 'Kök', type: 'logged' }],
+            { historyEnabled: true, historyDbPath: path.join(dir, 'h.sqlite'), historyRetentionDays: 90, historyPersonFlows: 'Shortcuts, voice' });
+    });
+    after(function () {
+        if (house) { house.close(); }
+        if (dir) { fs.rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('get_history gives the cause where there is one, and nothing where there is none', async function () {
+        const { data } = await house.call('get_history', { id: 'lampa', item_id: 'on', hours: 72 });
+        const [on, off] = data.slice(-2);
+        assert.strictEqual(on.cause, 'flow Voice / Light up');
+        assert.strictEqual('cause' in off, false);
+    });
+
+    it('get_history gives it for a moment as well', async function () {
+        const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1); yesterday.setHours(8, 30, 0, 0);
+        const { record } = await house.call('get_history', { id: 'lampa', item_id: 'on', at: yesterday.getTime() });
+        assert.strictEqual(record.cause, 'flow Voice / Light up');
+    });
+
+    it('analyze_patterns takes the flows named on the event handler for a person', async function () {
+        const out = await house.call('analyze_patterns', {});
+        assert.deepStrictEqual([...new Set(out.suggestions.map(s => s.state))], [true]);
     });
 });

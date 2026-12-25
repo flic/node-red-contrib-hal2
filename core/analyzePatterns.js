@@ -8,6 +8,9 @@
 // - What follows a hal2 command on the same thing is an echo, whoever the device says it came from. Most
 //   changes marked external are.
 // - When many things change in the same moment it is a hub that reports, not a person.
+// - Where the history says what caused a change (origin), that decides: an assistant, or a flow named as a
+//   person's, is somebody asking. Before the first origin was written the house's own doing is mixed in with
+//   people's, so what hal2 can command is judged from there on only.
 
 // What is measured rather than done. A person's presence is the exception, see `persons`.
 const EXCLUDED_HA_TYPES = new Set([
@@ -162,7 +165,17 @@ function personsOf(devices) {
     return new Set((said.length ? said : present.filter(d => !d.room && !tagged(d, 'device'))).map(d => d.id));
 }
 
-// docs: records in time order, { thing_id, item_id, state, ts, source }. thingNameMap: id → { name, items }.
+// Whether a person was behind what hal2 did: the chain began with an assistant's tool, or in a flow whose
+// name is among personFlows (lower case), such as the one a voice assistant comes in through.
+function askedByPerson(origin, personFlows) {
+    const o = origin && (origin.root || origin);
+    if (!o) return false;
+    return o.kind === 'mcp' || personFlows.has(String(o.flow || '').toLowerCase());
+}
+
+// docs: records in time order, { thing_id, item_id, state, ts, source, origin }.
+// thingNameMap: id → { name, items }, an item being { item_name, ha_type, commandable }.
+// opts.personFlows: the names of the flows that act for a person.
 // opts.persons: the ids of the things that are persons, whose presence is a habit and not a sensor's reading.
 function analyzePatterns(docs, thingNameMap, options) {
     const o = options || {};
@@ -174,6 +187,7 @@ function analyzePatterns(docs, thingNameMap, options) {
         includeSensors  : o.includeSensors === true,
         numericPrecision: Number.isFinite(o.numericPrecision) ? Math.max(1, Math.min(6, o.numericPrecision)) : 2,
         persons         : o.persons,
+        personFlows     : new Set((o.personFlows || []).map(f => String(f).trim().toLowerCase()).filter(Boolean)),
         now             : o.now || Date.now()
     };
 
@@ -182,9 +196,14 @@ function analyzePatterns(docs, thingNameMap, options) {
     const commanded = new Map();
     const covered = new Set();
     const changes = [];
-    let excludedInternal = 0, excludedEchoes = 0;
+    const firstCaused = docs.find(d => d.origin);
+    const causedFrom = firstCaused ? firstCaused.ts : -Infinity;
+    const coveredCaused = new Set();    // the days what hal2 can command is judged by
+    let excludedInternal = 0, excludedEchoes = 0, excludedUnknown = 0;
     for (const doc of docs) {
-        covered.add(Math.floor(localMinute(doc.ts) / DAY_MIN));
+        const day = Math.floor(localMinute(doc.ts) / DAY_MIN);
+        covered.add(day);
+        if (doc.ts >= causedFrom) coveredCaused.add(day);
         const thing = thingNameMap.get(doc.thing_id);
         const item = thing && thing.items.get(doc.item_id);
         if (!item || !isAnalyzed(doc.thing_id, doc.item_id, item.ha_type, opts)) continue;
@@ -204,9 +223,12 @@ function analyzePatterns(docs, thingNameMap, options) {
         if (state === s.state) continue;
         s.state = state;
         s.states.add(state);
-        if (!opts.includeInternal) {
+        if (!opts.includeInternal && !(source === 'hal2' && askedByPerson(doc.origin, opts.personFlows))) {
             if (source === 'hal2' || source === 'heartbeat') { excludedInternal++; continue; }
             if (doc.ts - (commanded.get(doc.thing_id) || -Infinity) <= ECHO_MS) { excludedEchoes++; continue; }
+            // A scene is no device: nobody can switch it but through hal2, so without an origin a flow set it.
+            const unsigned = firstCaused && String(item.ha_type).toLowerCase() === 'scene';
+            if (unsigned || (item.commandable && doc.ts < causedFrom)) { excludedUnknown++; continue; }
         }
         changes.push({ s, state, ts: doc.ts });
     }
@@ -231,13 +253,15 @@ function analyzePatterns(docs, thingNameMap, options) {
         byState.get(key).minutes.push(localMinute(c.ts));
     }
 
-    const dayList = [...covered].sort((a, b) => a - b);
-    const split = dayList.length ? dayList[Math.floor(dayList.length * 2 / 3)] : 0;
+    const splitOf = days => days.size ? [...days].sort((a, b) => a - b)[Math.floor(days.size * 2 / 3)] : 0;
+    const whole  = { days: covered, split: splitOf(covered) };
+    const caused = { days: coveredCaused, split: splitOf(coveredCaused) };
     const suggestions = [];
     for (const { s, state, minutes } of byState.values()) {
         // Weekdays or weekends only when that says clearly more than every day does.
         const picked = [];
-        const candidates = Object.keys(DAY_KINDS).flatMap(k => habitsOf(minutes, k, covered, split, opts))
+        const period = s.item.commandable && !opts.includeInternal ? caused : whole;
+        const candidates = Object.keys(DAY_KINDS).flatMap(k => habitsOf(minutes, k, period.days, period.split, opts))
             .map(h => ({ h, score: h.consistency * h.coverage * (h.days === 'all' ? 1.15 : 1) }))
             .sort((a, b) => b.score - a.score);
         for (const { h } of candidates) {
@@ -274,6 +298,8 @@ function analyzePatterns(docs, thingNameMap, options) {
         excluded_internal: excludedInternal,
         excluded_echoes  : excludedEchoes,
         excluded_bursts  : excludedBursts,
+        excluded_unknown_cause: excludedUnknown,
+        causes_known_since: firstCaused ? new Date(causedFrom).toISOString() : undefined,
         window_minutes   : opts.windowMinutes,
         suggestions,
         stale_items      : staleItems

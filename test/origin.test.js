@@ -2,7 +2,7 @@
 // Which changes are hal2's own doing, and what is kept about where they came from.
 
 const assert = require('node:assert');
-const { createCommandLedger, describeOrigin, chainFrom } = require('../lib/origin');
+const { createCommandLedger, describeOrigin, chainFrom, causeOf } = require('../lib/origin');
 
 const SENDER = { kind: 'flow', node: 'n1' };
 
@@ -154,5 +154,25 @@ describe('lib/origin chainFrom', function () {
         for (const msg of [undefined, {}, { hal2: 'x' }, { hal2: { trigger: 'x', root: [1] } }, { hal2: { origin: {} } }]) {
             assert.deepStrictEqual(chainFrom(msg), {});
         }
+    });
+});
+
+describe('lib/origin causeOf', function () {
+    it('says in short what did it and what set it off', function () {
+        assert.strictEqual(causeOf({ kind: 'flow', node: 'n', name: 'Light up', flow: 'Motion', trigger: { thing: 't', name: 'PIR', item: 'm', value: true } }),
+            'flow Motion / Light up, set off by PIR = true');
+        assert.strictEqual(causeOf({ kind: 'mcp', tool: 'set_light', sub: 'abc' }), 'tool set_light');
+        assert.strictEqual(causeOf({ kind: 'api', node: 'n', tool: 'set_light', flow: 'Voice' }), 'flow Voice, tool set_light');
+        assert.strictEqual(causeOf({ kind: 'flow', node: 'n1' }), 'flow node n1');
+        assert.strictEqual(causeOf({ kind: 'group', group: 'All' }), 'group All');
+    });
+
+    it('names where a longer chain began', function () {
+        assert.strictEqual(causeOf({ kind: 'flow', flow: 'Events', name: 'Night', trigger: { thing: 's', name: 'Night scene', item: 'a', value: true },
+            root: { kind: 'mcp', tool: 'activate_scene' } }), 'flow Events / Night, set off by Night scene = true, begun by tool activate_scene');
+    });
+
+    it('has nothing to say without an origin', function () {
+        assert.strictEqual(causeOf(null), undefined);
     });
 });

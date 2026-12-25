@@ -130,6 +130,83 @@ describe('analyzePatterns', () => {
     });
 });
 
+describe('analyzePatterns, once the history says where a change came from', () => {
+    const FLOW = { kind: 'flow', node: 'n1', name: 'Light up', flow: 'Motion' };
+    const VOICE = { kind: 'flow', node: 'n2', flow: 'Voice' };
+    const TOOL = { kind: 'mcp', tool: 'set_light', sub: 'abc' };
+    const HOUSE = new Map([
+        ['lamp', { name: 'Lamp', items: new Map([['on', { item_name: 'On', ha_type: 'light', commandable: true }]]) }],
+        ['scene', { name: 'Scene', items: new Map([['on', { item_name: 'Active', ha_type: 'scene', commandable: true }]]) }],
+        ['door', { name: 'Door', items: new Map([['open', { item_name: 'Contact', ha_type: 'contact' }]]) }],
+        ['pir', NAMES.get('pir')]
+    ]);
+    const caused = (thing_id, item_id, state, ts, origin) => Object.assign(rec(thing_id, item_id, state, ts, 'hal2'), { origin });
+    const look = (docs, opts) => analyzePatterns(docs.sort((a, b) => a.ts - b.ts), HOUSE, Object.assign({ threshold: 0.7, now: at(DAYS, 0) }, opts));
+    // On at seven and off at nine, every day from one to another.
+    const daily = (thing, from, to, origin) => {
+        const docs = [rec(thing, 'on', false, at(from, 0, 1))];
+        for (let d = from; d < to; d++) {
+            for (const [state, h] of [[true, 7], [false, 9]]) {
+                const ts = at(d, h, (d * 7) % 20);
+                docs.push(origin ? caused(thing, 'on', state, ts, origin) : rec(thing, 'on', state, ts));
+            }
+        }
+        return docs;
+    };
+    const base = () => Array.from({ length: DAYS }, (_, d) => rec('pir', 'm', d % 2 === 0, at(d, 12)));
+    // The day the first origin was written, on something else.
+    const since = day => [caused('scene', 'on', true, at(day, 0, 2), FLOW)];
+    const names = r => [...new Set(r.suggestions.map(s => s.name))];
+
+    it('does not trust what is said about a lamp before that', () => {
+        const r = look([...base(), ...daily('lamp', 0, 20), ...since(20)]);
+        assert.deepStrictEqual(names(r), []);
+        assert.strictEqual(r.causes_known_since, new Date(at(20, 0, 2)).toISOString());
+        assert.ok(r.excluded_unknown_cause >= 38, String(r.excluded_unknown_cause));
+    });
+
+    it('measures a lamp against the days since, not the whole period', () => {
+        const r = look([...base(), ...since(20), ...daily('lamp', 20, DAYS)]);
+        const s = r.suggestions.find(x => x.name === 'Lamp' && x.state === true);
+        assert.ok(s, 'no habit');
+        assert.strictEqual(s.coverage, 1);
+        assert.strictEqual(s.holds, true);
+    });
+
+    it('keeps the whole period for what hal2 cannot command', () => {
+        const docs = [rec('door', 'open', false, at(0, 0, 1))];
+        for (let d = 0; d < DAYS; d++) docs.push(rec('door', 'open', true, at(d, 7, d % 9)), rec('door', 'open', false, at(d, 7, 10 + d % 9)));
+        const r = look([...base(), ...docs, ...since(40)]);
+        assert.strictEqual(r.suggestions.find(s => s.name === 'Door').occurrences, DAYS);
+    });
+
+    it('takes the whole period while no change has an origin', () => {
+        const r = look([...base(), ...daily('lamp', 0, DAYS)]);
+        assert.deepStrictEqual(names(r), ['Lamp']);
+        assert.strictEqual(r.causes_known_since, undefined);
+    });
+
+    it('takes what an assistant was asked to do for something a person did', () => {
+        assert.deepStrictEqual(names(look([...base(), ...since(0), ...daily('lamp', 0, DAYS, TOOL)])), ['Lamp']);
+    });
+
+    it('follows the chain to where it began', () => {
+        assert.deepStrictEqual(names(look([...base(), ...since(0), ...daily('lamp', 0, DAYS, Object.assign({ root: TOOL }, FLOW))])), ['Lamp']);
+        assert.deepStrictEqual(names(look([...base(), ...since(0), ...daily('lamp', 0, DAYS, Object.assign({ root: FLOW }, VOICE))], { personFlows: ['Voice'] })), []);
+    });
+
+    it('takes a flow for a person only when told to, whatever its case', () => {
+        const docs = () => [...base(), ...since(0), ...daily('lamp', 0, DAYS, VOICE)];
+        assert.deepStrictEqual(names(look(docs())), []);
+        assert.deepStrictEqual(names(look(docs(), { personFlows: ['voice'] })), ['Lamp']);
+    });
+
+    it('does not take a scene nobody signed for a habit: only a flow can have set it', () => {
+        assert.deepStrictEqual(names(look([...base(), ...since(0), ...daily('scene', 0, DAYS)])), []);
+        assert.deepStrictEqual(names(look([...base(), ...since(0), ...daily('scene', 0, DAYS, TOOL)])), ['Scene']);
+    });
+});
+
 describe('analyzePatterns.personsOf', () => {
     const thing = (id, extra) => Object.assign({ id, items: [{ item_id: 'p', ha_type: 'Presence' }] }, extra);
     const ids = list => [...analyzePatterns.personsOf(list)];

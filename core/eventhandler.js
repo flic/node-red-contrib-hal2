@@ -20,7 +20,7 @@ const { createToolGate, requiredScopeChallenge,
 const toolResult = require('../lib/tool-result');
 const groupAggregate = require('../resources/group-aggregate');
 const groupTools = require('../lib/group-tools');
-const { createCommandLedger, describeOrigin } = require('../lib/origin');
+const { createCommandLedger, describeOrigin, causeOf } = require('../lib/origin');
 
 // How long set_light and control_device wait for an answer. Lamps have within about a second; a model that is
 // told nothing reads them back instead, at two seconds or more a time.
@@ -1926,7 +1926,7 @@ module.exports = function(RED) {
                                     name: targetThing.name,
                                     item_id   : itemId,
                                     at        : new Date(atMs).toISOString(),
-                                    record    : record ? { timestamp: msToIso(record.ts), state: record.state } : null
+                                    record    : record ? { timestamp: msToIso(record.ts), state: record.state, cause: causeOf(record.origin) } : null
                                 }));
                             }
 
@@ -2006,7 +2006,7 @@ module.exports = function(RED) {
                                 total     : docs.length,
                                 offset,
                                 limit,
-                                data      : page.map(d => ({ timestamp: msToIso(d.ts), state: d.state }))
+                                data      : page.map(d => ({ timestamp: msToIso(d.ts), state: d.state, cause: causeOf(d.origin) }))
                             }));
                         } catch (e) {
                             return toolOk(JSON.stringify({ error: 'History query failed: ' + e.message }));
@@ -2030,14 +2030,17 @@ module.exports = function(RED) {
                             windowMinutes, threshold, minOccurrences, numericPrecision,
                             includeSensors : args.include_sensors === true,
                             includeInternal: args.include_internal === true,
-                            persons        : analyzePatterns.personsOf(states)
+                            persons        : analyzePatterns.personsOf(states),
+                            personFlows    : String(config.historyPersonFlows || '').split(',')
                         };
                         const thingNameMap = new Map();
                         const pairs = [];
                         for (const d of states) {
                             const itemMap = new Map();
+                            const type = RED.nodes.getNode(d.type_id);
+                            const reports = new Set(((type && type.items) || []).filter(i => i.type === 'status').map(i => i.id));
                             for (const itm of d.items) {
-                                itemMap.set(itm.item_id, { item_name: itm.item_name, ha_type: itm.ha_type });
+                                itemMap.set(itm.item_id, { item_name: itm.item_name, ha_type: itm.ha_type, commandable: !reports.has(itm.item_id) });
                                 if (analyzePatterns.isAnalyzed(d.id, itm.item_id, itm.ha_type, options)) { pairs.push([d.id, itm.item_id]); }
                             }
                             thingNameMap.set(d.id, { name: d.name, room: d.room, items: itemMap });
