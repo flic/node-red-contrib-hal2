@@ -4,7 +4,8 @@ module.exports = function createHistoryDb(dbPath) {
     const { DatabaseSync } = require('node:sqlite');
     const db = new DatabaseSync(dbPath);
     // Node's default is not to wait at all for a lock, and an insert that throws costs the flows their event.
-    db.exec('PRAGMA busy_timeout = 5000');
+    // The cache (16 MB) and the short rows below win back some of what node:sqlite is slower at than better-sqlite3 was.
+    db.exec('PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16000');
 
     db.exec(`
         CREATE TABLE IF NOT EXISTS history (
@@ -32,19 +33,21 @@ module.exports = function createHistoryDb(dbPath) {
     }
 
     const stmtInsert    = db.prepare('INSERT INTO history (thing_id, item_id, state, ts, source, origin) VALUES (?, ?, ?, ?, ?, ?)');
-    const stmtQuery     = db.prepare('SELECT thing_id, item_id, state, ts, source, origin FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
-    const stmtChanges   = db.prepare('SELECT thing_id, item_id, state, ts, source, origin FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
-    const stmtLatest    = db.prepare('SELECT thing_id, item_id, state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT 1');
+    const stmtQuery     = db.prepare('SELECT state, ts, source, origin FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
+    const stmtChanges   = db.prepare('SELECT state, ts, source, origin FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts ASC');
+    const stmtLatest    = db.prepare('SELECT state, ts, source FROM history WHERE thing_id=? AND item_id=? AND ts>=? AND ts<=? ORDER BY ts DESC LIMIT 1');
     const stmtPrune     = db.prepare('DELETE FROM history WHERE ts < ?');
 
-    function parseRow(row) {
-        try   { row.state = JSON.parse(row.state); }
+    // The record of a row. The caller knows whose it is, so the ids are not read from every row.
+    function record(thing_id, item_id, row) {
+        let state = row.state, origin = row.origin;
+        try   { state = JSON.parse(state); }
         catch { /* leave as string */ }
-        if (row.origin) {
-            try   { row.origin = JSON.parse(row.origin); }
-            catch { row.origin = null; }
+        if (origin) {
+            try   { origin = JSON.parse(origin); }
+            catch { origin = null; }
         }
-        return row;
+        return { thing_id, item_id, state, ts: row.ts, source: row.source, origin };
     }
 
     return {
@@ -54,7 +57,7 @@ module.exports = function createHistoryDb(dbPath) {
                 rec.origin ? JSON.stringify(rec.origin) : null);
         },
         queryHistory(thingId, itemId, fromMs, toMs, cb) {
-            try   { cb(null, stmtQuery.all(thingId, itemId, fromMs, toMs).map(parseRow)); }
+            try   { cb(null, stmtQuery.all(thingId, itemId, fromMs, toMs).map(row => record(thingId, itemId, row))); }
             catch (e) { cb(e); }
         },
         // What analyze_patterns needs of one item: its changes, and every record hal2 caused, since a repeated
@@ -70,9 +73,9 @@ module.exports = function createHistoryDb(dbPath) {
                     out.length = 0;
                     break;
                 }
-                if (row.state !== last || row.source === 'hal2') { last = row.state; out.push(parseRow(row)); }
+                if (row.state !== last || row.source === 'hal2') { last = row.state; out.push(record(thingId, itemId, row)); }
             }
-            if (maxStates && states.size > maxStates) { return [parseRow(stmtLatest.get(thingId, itemId, fromMs, toMs))]; }
+            if (maxStates && states.size > maxStates) { return [record(thingId, itemId, stmtLatest.get(thingId, itemId, fromMs, toMs))]; }
             return out;
         },
         prune(beforeMs) {

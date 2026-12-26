@@ -91,6 +91,19 @@ describe('core/historyDb', function () {
         assert.strictEqual(db.queryChanges('a', 'b', 0, 10).length, 6);
     });
 
+    it('answers whole records from both readings, though the ids are not read back', function () {
+        open();
+        const origin = { kind: 'flow', name: 'Light up' };
+        db.insert({ thing_id: 'a', item_id: 'b', state: true, ts: 1, source: 'hal2', origin });
+        db.insert({ thing_id: 'a', item_id: 'b', state: 21.5, ts: 2 });
+        const whole = [{ thing_id: 'a', item_id: 'b', state: true, ts: 1, source: 'hal2', origin },
+            { thing_id: 'a', item_id: 'b', state: 21.5, ts: 2, source: 'external', origin: null }];
+        assert.deepStrictEqual(read('a', 'b').map(r => ({ ...r })), whole);
+        assert.deepStrictEqual(db.queryChanges('a', 'b', 0, 10).map(r => ({ ...r })), whole);
+        const [latest] = db.queryChanges('a', 'b', 0, 10, 1);
+        assert.deepStrictEqual([latest.thing_id, latest.item_id, latest.state, latest.ts, latest.source], ['a', 'b', 21.5, 2, 'external']);
+    });
+
     it('prune answers how many it removed', function () {
         open();
         for (const ts of [1, 2, 10]) { db.insert({ thing_id: 'a', item_id: 'b', state: ts, ts }); }
