@@ -216,7 +216,7 @@ module.exports = function(RED) {
                     historyDb = null;
                 });
             } catch (err) {
-                node.warn('History unavailable (better-sqlite3 not installed): ' + err.message);
+                node.warn('History unavailable (it needs Node.js 22.13 or later, and a database file it can open): ' + err.message);
                 historyDb = null;
             }
         }

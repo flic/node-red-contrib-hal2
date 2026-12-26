@@ -1,8 +1,10 @@
 'use strict';
 
 module.exports = function createHistoryDb(dbPath) {
-    const Database = require('better-sqlite3');
-    const db = new Database(dbPath);
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    // Node's default is not to wait at all for a lock, and an insert that throws costs the flows their event.
+    db.exec('PRAGMA busy_timeout = 5000');
 
     db.exec(`
         CREATE TABLE IF NOT EXISTS history (
@@ -47,7 +49,8 @@ module.exports = function createHistoryDb(dbPath) {
 
     return {
         insert(rec) {
-            stmtInsert.run(rec.thing_id, rec.item_id, JSON.stringify(rec.state), rec.ts, rec.source || 'external',
+            // A missing value is stringified to undefined, which node:sqlite does not take.
+            stmtInsert.run(rec.thing_id, rec.item_id, JSON.stringify(rec.state) ?? null, rec.ts, rec.source || 'external',
                 rec.origin ? JSON.stringify(rec.origin) : null);
         },
         queryHistory(thingId, itemId, fromMs, toMs, cb) {

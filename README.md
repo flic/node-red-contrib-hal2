@@ -2,6 +2,11 @@
 A set of nodes to help with basic home automation logic, with an optional MCP server so an AI
 assistant can read device state and control the house.
 
+> **Upgrading to 4.11?** Node.js 22.13 or later is required. The history uses the SQLite built into
+> Node instead of the `better-sqlite3` package, so nothing has to be compiled for your Node version.
+> The database is used as it is, and `better-sqlite3` can be uninstalled if nothing else needs it.
+> Node 22 prints an `ExperimentalWarning` about SQLite when Node-RED starts; it is harmless.
+
 > **Upgrading to 4.0?** hal2 now serves one MCP endpoint, the location's own catalogue on the
 > Event handler's `/mcp`, and nothing else:
 > - **`hal2MCPServer` is removed.** An *embedded* server only passed its tools on to the Event
@@ -470,7 +475,7 @@ See `examples/json-api.json` for a ready-made HTTP endpoint flow.
 
 ## History & pattern analysis
 
-Items can opt in to **history logging**: when enabled on the Event handler (and per Item), value changes are stored in a local **SQLite** database with a configurable retention period. History requires the optional `better-sqlite3` package — install it with `npm install better-sqlite3` in your Node-RED user directory. Without it, history simply stays off and nothing breaks.
+Items can opt in to **history logging**: when enabled on the Event handler (and per Item), value changes are stored in a local **SQLite** database with a configurable retention period. It uses the SQLite built into Node.js (22.13 or later), so there is nothing to install. If the database cannot be opened, history stays off, a warning in the log says why, and the rest works as usual.
 
 **Why something changed.** What a Thing reports within a few seconds of a command (*Hal2 correlation*, 5 seconds by default) is logged with `source` `hal2`, on the commanded Item and on the Thing's others: a lamp lit by its brightness reports *On* too. An on or off against the command is somebody else's, and stays `external`. The sender is kept in the `origin` column as JSON:
 

@@ -28,6 +28,7 @@ const TYPES = {
 // things: [{ id, name, room, type, classes: { itemId: class }, labels: { itemName: label } }]
 function makeHandler(things, config) {
     const nodes = {};
+    const warnings = [];
     const routes = {};
     let construct = null;
     const RED = {
@@ -40,7 +41,8 @@ function makeHandler(things, config) {
                 }
                 const stored = {};
                 node.context = () => ({ get: k => stored[k], set: (k, v) => { stored[k] = v; } });
-                for (const m of ['status', 'debug', 'log', 'warn', 'error', 'trace']) { node[m] = () => {}; }
+                for (const m of ['status', 'debug', 'log', 'error', 'trace']) { node[m] = () => {}; }
+                node.warn = m => warnings.push(m);
             },
             getNode: id => nodes[id] || null,
             eachNode: fn => things.forEach(t => fn({ id: t.id, type: 'hal2Thing' })),
@@ -86,6 +88,7 @@ function makeHandler(things, config) {
     }
     return {
         sent,
+        warnings,
         // Groups are wired from the Things' memberships at flows:started; given ready-made here.
         groups: list => { handler.getGroups = () => list; },
         listTools: opts => handler.listTools(opts),
@@ -634,8 +637,6 @@ describe('analyze_patterns reads what it needs from the database', function () {
     const os = require('node:os');
     let dir, house;
     before(function () {
-        // better-sqlite3 is optional, and built for one Node version.
-        try { new (require('better-sqlite3'))(':memory:').close(); } catch { this.skip(); }
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hal2-'));
         const db = require('../core/historyDb')(path.join(dir, 'h.sqlite'));
         const at = (ago, h, m) => { const d = new Date(); d.setDate(d.getDate() - ago); d.setHours(h, m, 0, 0); return d.getTime(); };
@@ -675,13 +676,39 @@ describe('analyze_patterns reads what it needs from the database', function () {
     });
 });
 
+describe('history that cannot be opened', function () {
+    const HISTORY = require.resolve('../core/historyDb');
+    const on = { historyEnabled: true, historyDbPath: '/no/such/directory/h.sqlite' };
+    let house;
+    const said = () => house.warnings.filter(w => /^History/.test(w));
+    afterEach(function () { if (house) { house.close(); } house = null; });
+
+    it('says what is needed when SQLite is not in this Node, and the house still works', async function () {
+        const saved = require.cache[HISTORY];
+        require.cache[HISTORY] = { id: HISTORY, filename: HISTORY, loaded: true,
+            exports: () => { throw new Error('No such built-in module: node:sqlite'); } };
+        try {
+            house = makeHandler([{ id: 'lampa', name: 'Lampa', room: 'Kök', type: 'logged', state: { on: true } }], on);
+            assert.strictEqual(said().length, 1);
+            assert.match(said()[0], /History unavailable.*Node\.js 22\.13.*No such built-in module: node:sqlite/);
+            assert.match((await house.call('get_history', { id: 'lampa', item_id: 'on' })).error, /not enabled/);
+        } finally {
+            if (saved) { require.cache[HISTORY] = saved; } else { delete require.cache[HISTORY]; }
+        }
+    });
+
+    it('gives the reason when the file cannot be opened', function () {
+        house = makeHandler([], on);
+        assert.match(said()[0], /History unavailable.*unable to open database file/);
+    });
+});
+
 describe('the history tools say what caused a change', function () {
     const fs = require('node:fs');
     const os = require('node:os');
     let dir, house;
     const FLOW = { kind: 'flow', node: 'n', name: 'Light up', flow: 'Motion' };
     before(function () {
-        try { new (require('better-sqlite3'))(':memory:').close(); } catch { this.skip(); }
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hal2-'));
         const db = require('../core/historyDb')(path.join(dir, 'h.sqlite'));
         const at = (ago, h, m) => { const d = new Date(); d.setDate(d.getDate() - ago); d.setHours(h, m, 0, 0); return d.getTime(); };
