@@ -35,4 +35,11 @@ describe('lib/oauth-discovery buildProtectedResourceMetadata', function () {
         });
         assert.deepStrictEqual(meta.authorization_servers, ['https://idp.example.com']);
     });
+
+    it('names the server when it has a name, and leaves the field out otherwise', function () {
+        // RFC 9728 resource_name: what claude.ai fills in as the name of a new connector.
+        const base = { resourceUrl: 'https://mcp.example.com/mcp', authServerUrl: 'https://idp.example.com', scopes: [] };
+        assert.strictEqual(buildProtectedResourceMetadata({ ...base, resourceName: 'Home' }).resource_name, 'Home');
+        assert.ok(!('resource_name' in buildProtectedResourceMetadata({ ...base, resourceName: '' })));
+    });
 });

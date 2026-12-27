@@ -279,7 +279,7 @@ The MCP server advertises itself as a **protected resource** and points clients 
 | Method & path | Purpose |
 |---|---|
 | `POST /mcp` | The JSON-RPC MCP endpoint (bearer-token protected) |
-| `GET /.well-known/oauth-protected-resource` | Resource metadata (RFC 9728) — points the client at the auth server |
+| `GET /.well-known/oauth-protected-resource` | Resource metadata (RFC 9728) — points the client at the auth server, and names this one with **Server name** as `resource_name` (4.12.0) |
 | `GET /.well-known/oauth-protected-resource/mcp` | Same metadata, path-inserted form some clients probe |
 
 **This server is a resource server, and nothing else.** It runs no login, holds no client credentials and performs no OAuth flow. It publishes [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728) protected-resource metadata naming your identity provider, and clients go there directly — with a [Client ID Metadata Document](https://datatracker.ietf.org/doc/html/draft-ietf-oauth-client-id-metadata-document-01) or a pre-registered client ID. Dynamic client registration is deprecated by MCP 2026-07-28 and, as of 3.0.0, is no longer offered here.

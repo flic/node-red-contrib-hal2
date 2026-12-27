@@ -2192,6 +2192,7 @@ module.exports = function(RED) {
                 // endpoint, not the bare server base.
                 res.status(200).json(oauthDiscovery.buildProtectedResourceMetadata({
                     resourceUrl   : resourceUrl,
+                    resourceName  : mcpServerName,
                     authServerUrl : issuerUrl || publicBase,
                     scopes        : advertisedArr
                 }));

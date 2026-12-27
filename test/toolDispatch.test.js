@@ -51,7 +51,7 @@ function makeHandler(things, config) {
         events: new EventEmitter(),
         util: { generateId: () => 'id', cloneMessage: m => JSON.parse(JSON.stringify(m)) },
         settings: {},
-        httpNode: { get() {}, use() {}, post: (p, ...stack) => { routes[p] = stack[stack.length - 1]; } },
+        httpNode: { get: (p, ...stack) => { routes['GET ' + p] = stack[stack.length - 1]; }, use() {}, post: (p, ...stack) => { routes[p] = stack[stack.length - 1]; } },
         httpAdmin: { get() {}, post() {}, delete() {}, use() {} },
         auth: { needsPermission: () => (() => {}) },
         library: { register() {} }
@@ -99,6 +99,13 @@ function makeHandler(things, config) {
                 body: { jsonrpc: '2.0', id: 1, method, params }, headers: { authorization: 'Bearer debug' }, query: {}
             }, res)).catch(reject);
         }),
+        // The OAuth metadata a client reads before it has signed in.
+        metadata: () => {
+            let meta;
+            const res = { status() { return res; }, json: b => { meta = b; } };
+            routes['GET /.well-known/oauth-protected-resource/mcp']({}, res);
+            return meta;
+        },
         raw: async (tool, args) => (await handler.callTool(tool, args)).text,
         // Stops the handler's timers, which otherwise keep mocha running after the last test.
         close: () => handler.emit('close'),
@@ -742,5 +749,14 @@ describe('the history tools say what caused a change', function () {
     it('analyze_patterns takes the flows named on the event handler for a person', async function () {
         const out = await house.call('analyze_patterns', {});
         assert.deepStrictEqual([...new Set(out.suggestions.map(s => s.state))], [true]);
+    });
+});
+
+describe('hal2EventHandler OAuth metadata', function () {
+    it('names the server with Server name, not with the name of the node', function () {
+        for (const [config, name] of [[{ mcpServerName: 'Hemma (hal2)' }, 'Hemma (hal2)'], [{}, 'hal2-mcp']]) {
+            const h = makeHandler([], config);
+            try { assert.strictEqual(h.metadata().resource_name, name); } finally { h.close(); }
+        }
     });
 });

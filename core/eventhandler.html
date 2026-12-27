@@ -113,6 +113,9 @@
                     <label for="node-config-input-mcpServerName" style="width:150px"><i class="fa fa-server"></i> Server name</label>
                     <input type="text" id="node-config-input-mcpServerName" placeholder="hal2-mcp" style="width:calc(100% - 185px)">
                 </div>
+                <div class="form-tips" style="margin-left:150px; margin-bottom:8px;">
+                    <small>Also sent as <code>resource_name</code> in the OAuth metadata, which Claude suggests as the name when the server is added as a connector. Anyone who can reach the server can read it.</small>
+                </div>
                 <div class="form-row">
                     <label for="node-config-input-mcpServerUrl" style="width:150px"><i class="fa fa-globe"></i> MCP server URL</label>
                     <input type="text" id="node-config-input-mcpServerUrl" placeholder="https://nodered.example.com" style="width:calc(100% - 185px)">
