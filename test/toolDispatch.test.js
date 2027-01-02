@@ -107,6 +107,7 @@ function makeHandler(things, config) {
             return meta;
         },
         raw: async (tool, args) => (await handler.callTool(tool, args)).text,
+        envelope: (tool, args) => handler.callTool(tool, args),
         // Stops the handler's timers, which otherwise keep mocha running after the last test.
         close: () => handler.emit('close'),
         call: async (tool, args, opts) => JSON.parse((await handler.callTool(tool, args, null, opts)).text)
@@ -758,5 +759,41 @@ describe('hal2EventHandler OAuth metadata', function () {
             const h = makeHandler([], config);
             try { assert.strictEqual(h.metadata().resource_name, name); } finally { h.close(); }
         }
+    });
+});
+
+describe('a refusal is marked as an error', function () {
+    let house;
+    beforeEach(function () { house = makeHandler(HOUSE); });
+    afterEach(function () { house.close(); });
+
+    it('over MCP as isError, with the same text as before', async function () {
+        for (const [name, args, error] of [
+            ['get_state', { name: 'Finns inte' }, 'Device not found'],
+            ['get_state', { name: 'Taklampa' }, 'ambiguous_name'],
+            ['get_state', { room: 'Halen' }, 'unknown_room'],
+            ['set_light', { name: 'Finns inte', on: true }, 'No matching light found'],
+            ['control_device', { name: 'Finns inte', on: true }, 'No matching device found'],
+            ['control_fan', { room: 'Kök', speed: 1 }, 'not_configured'],
+            ['get_history', { id: 'kok-tak', item_id: 'on' }, 'History is not enabled on this event handler']
+        ]) {
+            const { result } = await house.rpc('tools/call', { name, arguments: args });
+            assert.strictEqual(result.isError, true, name);
+            assert.strictEqual(JSON.parse(result.content[0].text).error, error);
+        }
+        assert.deepStrictEqual(house.sent, []);
+    });
+
+    it('not for an answer', async function () {
+        for (const [name, args] of [['get_state', { name: 'Eluttag Kaffemaskin' }], ['get_state', { room: 'Kök' }], ['get_all_states', {}],
+            ['set_light', { room: 'Kök', on: true }], ['activate_scene', { name: 'Scen Natt' }]]) {
+            const { result } = await house.rpc('tools/call', { name, arguments: args });
+            assert.ok(!('isError' in result), name);
+        }
+    });
+
+    it('keeps ok for flows, which read the error in the result', async function () {
+        const out = await house.envelope('get_state', { name: 'Finns inte' });
+        assert.deepStrictEqual(out, { ok: true, text: '{"error":"Device not found"}', isError: true });
     });
 });

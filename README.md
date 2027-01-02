@@ -260,7 +260,7 @@ Providers that model APIs as resources — Pocket ID, Auth0 — are where this e
 
 Your own [tool calls](#custom-mcp-tools-tool-call--tool-result) are held to the same gates. Each one is a **read** or a **write** tool (*Kind*, write by default), and clears the lists and scopes of its class. Its *Tool access* list narrows it further, checked on top of them.
 
-Callers who fail a gate still connect — `initialize` succeeds — but the tools they cannot use are **absent from `tools/list`**, so an assistant is never offered a tool it will then be refused. A direct call to a hidden tool comes back as an MCP tool result with `isError: true` and a human-readable reason, so the model is told *why* rather than getting a generic "tool execution failed".
+Callers who fail a gate still connect — `initialize` succeeds — but the tools they cannot use are **absent from `tools/list`**, so an assistant is never offered a tool it will then be refused. A direct call to a hidden tool comes back as an MCP tool result with `isError: true` and a human-readable reason, so the model is told *why* rather than getting a generic "tool execution failed". A tool that refuses a call it cannot carry out — no such device, several with the name, nothing to command — answers with `isError: true` too, and its reason as JSON with an `error`.
 
 > The gates apply to the **MCP surface only**, where claims are cryptographically verified. The `hal2Api` node reads `msg.claims` off the message, which any flow can set, so gating it would be decoration rather than a boundary.
 >

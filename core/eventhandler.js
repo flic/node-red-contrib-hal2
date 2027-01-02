@@ -1176,10 +1176,10 @@ module.exports = function(RED) {
             }
 
         // ── Shared tool dispatcher (used by the /mcp route and the hal2Api node) ──
-        // Returns a uniform shape: { ok:true, text } | { ok:true, content } | { ok:false, code, message }
+        // Returns a uniform shape: { ok:true, text, isError? } | { ok:true, content } | { ok:false, code, message }
         // Tool-result shims — pure, shared by every dispatcher below.
         // See lib/tool-result.js: hal2Api reads this shape, so it is defined in one place.
-        const { toolOk, respond, rpcErr, unknownTool } = toolResult;
+        const { toolOk, toolJson, respond, rpcErr, unknownTool } = toolResult;
 
         // Built-in tool handlers, grouped by concern. Each returns a tool result when it handles
         // the named tool, or undefined to let the next dispatcher try. node.callTool (below) is a
@@ -1230,30 +1230,30 @@ module.exports = function(RED) {
                         if (groups.length) result.groups = groups;
                         if (config.locationName) result.location = config.locationName;
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify(result));
+                        return toolJson(result);
                     }
 
                     // get_state
                     if (toolName === 'get_state') {
                         const all = getAllStates();
                         if (!args.id && !args.name) {
-                            if (!args.room) { return toolOk(JSON.stringify({ error: 'Provide id, name or room' })); }
+                            if (!args.room) { return toolJson({ error: 'Provide id, name or room' }); }
                             const there = all.filter(d => String(d.room || '').toLowerCase() === String(args.room).toLowerCase());
-                            return toolOk(JSON.stringify(there.length
+                            return toolJson(there.length
                                 ? { room: there[0].room, devices: roomState(there) }
-                                : unknownRoom([args.room], roomsOf(all))));
+                                : unknownRoom([args.room], roomsOf(all)));
                         }
                         // Several matches is not a coin toss: say which ones, with their rooms, and
                         // let the caller pick — the same refusal every name-addressed tool gives.
                         const hit = resolveByName(all, args);
-                        if (hit.error) { return toolOk(JSON.stringify(hit.error)); }
+                        if (hit.error) { return toolJson(hit.error); }
                         const device = hit.devices[0];
                         if (!device) {
-                            return toolOk(JSON.stringify({ error: 'Device not found' }));
+                            return toolJson({ error: 'Device not found' });
                         }
                         if (args.item_id) {
                             const item = device.items.find(i => i.item_id === args.item_id);
-                            if (!item) return toolOk(JSON.stringify({
+                            if (!item) return toolJson({
                                 error          : 'No item with id "' + args.item_id + '" in thing "' + device.name + '" — pick from available_items (item is the measurement/control within the device, not the device name).',
                                 id       : device.id,
                                 name     : device.name,
@@ -1263,23 +1263,23 @@ module.exports = function(RED) {
                                     ha_type  : i.ha_type,
                                     ...(i.history ? { history: true } : {})
                                 }))
-                            }));
-                            return toolOk(JSON.stringify({
+                            });
+                            return toolJson({
                                 id   : device.id,
                                 name : device.name,
                                 ...item
-                            }));
+                            });
                         }
-                        return toolOk(JSON.stringify(device));
+                        return toolJson(device);
                     }
 
                     // get_groups
                     if (toolName === 'get_groups') {
                         if (args.function && !groupAggregate.isFunction(args.function)) {
-                            return toolOk(JSON.stringify({
+                            return toolJson({
                                 error     : 'Unknown function "' + args.function + '"',
                                 functions : groupAggregate.FUNCTIONS.map(f => f.v)
-                            }));
+                            });
                         }
                         const groups = listGroups(args);
                         // Every match refused: the reply is the refusal, not a list containing
@@ -1288,13 +1288,13 @@ module.exports = function(RED) {
                         const refusals = groups.filter(g => g.error);
                         if (groups.length && refusals.length === groups.length) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(groups.length === 1 ? groups[0]
-                                : { error: 'No matching group can answer "' + args.function + '"', groups }));
+                            return toolJson(groups.length === 1 ? groups[0]
+                                : { error: 'No matching group can answer "' + args.function + '"', groups });
                         }
                         const result = { total: groups.length, groups };
                         if (config.locationName) result.location = config.locationName;
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify(result));
+                        return toolJson(result);
                     }
 
                     // get_presence
@@ -1354,7 +1354,7 @@ module.exports = function(RED) {
                         };
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ summary, people }));
+                        return toolJson({ summary, people });
                     }
                     return undefined;
         }
@@ -1384,17 +1384,17 @@ module.exports = function(RED) {
                         const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
-                            return toolOk(JSON.stringify(found.error));
+                            return toolJson(found.error);
                         }
                         let matched = found.devices;
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching fan found', available: allStates.filter(accepts).map(placed) }));
+                            return toolJson({ error: 'No matching fan found', available: allStates.filter(accepts).map(placed) });
                         }
 
                         if (args.speed === undefined) {
-                            return toolOk(JSON.stringify({ error: 'Provide speed (0–3)' }));
+                            return toolJson({ error: 'Provide speed (0–3)' });
                         }
 
                         const speed = Math.max(0, Math.min(3, Math.round(args.speed)));
@@ -1412,12 +1412,12 @@ module.exports = function(RED) {
 
                         if (!results.some(r => r.commands.length)) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(nothingToCommand(matched,
-                                'A fan speed needs an item with ha_type "fan".')));
+                            return toolJson(nothingToCommand(matched,
+                                'A fan speed needs an item with ha_type "fan".'));
                         }
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ success: true, results }));
+                        return toolJson({ success: true, results });
                     }
 
                     // get_scenes
@@ -1436,7 +1436,7 @@ module.exports = function(RED) {
                             });
                         }
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ scenes }));
+                        return toolJson({ scenes });
                     }
 
                     // activate_scene
@@ -1450,13 +1450,13 @@ module.exports = function(RED) {
                         const found = resolveByName(scenes, args);
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
-                            return toolOk(JSON.stringify(found.error));
+                            return toolJson(found.error);
                         }
                         const matched = found.devices;
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching scene found', available: scenes.map(d => ({ id: d.id, name: d.name })) }));
+                            return toolJson({ error: 'No matching scene found', available: scenes.map(d => ({ id: d.id, name: d.name })) });
                         }
 
                         // Left out, active means activate: publishing the missing value sent the scene
@@ -1469,7 +1469,7 @@ module.exports = function(RED) {
                         }
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ success: true, results }));
+                        return toolJson({ success: true, results });
                     }
 
                     // control_cover
@@ -1482,13 +1482,13 @@ module.exports = function(RED) {
                         const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
-                            return toolOk(JSON.stringify(found.error));
+                            return toolJson(found.error);
                         }
                         let matched = found.devices;
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching cover found', available: allStates.filter(accepts).map(placed) }));
+                            return toolJson({ error: 'No matching cover found', available: allStates.filter(accepts).map(placed) });
                         }
 
                         // Resolve target position
@@ -1500,7 +1500,7 @@ module.exports = function(RED) {
                         }
 
                         if (position === undefined) {
-                            return toolOk(JSON.stringify({ error: 'Provide position (0–100) or open (true/false)' }));
+                            return toolJson({ error: 'Provide position (0–100) or open (true/false)' });
                         }
 
                         const results = [];
@@ -1517,12 +1517,12 @@ module.exports = function(RED) {
 
                         if (!results.some(r => r.commands.length)) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(nothingToCommand(matched,
-                                'A cover command needs an item with ha_type "cover".')));
+                            return toolJson(nothingToCommand(matched,
+                                'A cover command needs an item with ha_type "cover".'));
                         }
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ success: true, results }));
+                        return toolJson({ success: true, results });
                     }
 
                     // control_spa
@@ -1535,13 +1535,13 @@ module.exports = function(RED) {
                         const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
-                            return toolOk(JSON.stringify(found.error));
+                            return toolJson(found.error);
                         }
                         let matched = found.devices;
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching spa found', available: allStates.filter(accepts).map(placed) }));
+                            return toolJson({ error: 'No matching spa found', available: allStates.filter(accepts).map(placed) });
                         }
 
                         const results = [];
@@ -1571,12 +1571,12 @@ module.exports = function(RED) {
 
                         if (!results.some(r => r.commands.length)) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(nothingToCommand(matched,
-                                'A spa command needs an item with ha_type "heater", "circulation pump" or "airjets".')));
+                            return toolJson(nothingToCommand(matched,
+                                'A spa command needs an item with ha_type "heater", "circulation pump" or "airjets".'));
                         }
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ success: true, results }));
+                        return toolJson({ success: true, results });
                     }
 
                     // control_climate
@@ -1589,13 +1589,13 @@ module.exports = function(RED) {
                         const found = resolveByName(allStates, args, { accepts });
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'ambiguous' });
-                            return toolOk(JSON.stringify(found.error));
+                            return toolJson(found.error);
                         }
                         let matched = found.devices;
 
                         if (matched.length === 0) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify({ error: 'No matching climate device found', available: allStates.filter(accepts).map(placed) }));
+                            return toolJson({ error: 'No matching climate device found', available: allStates.filter(accepts).map(placed) });
                         }
 
                         const results = [];
@@ -1625,12 +1625,12 @@ module.exports = function(RED) {
 
                         if (!results.some(r => r.commands.length)) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(nothingToCommand(matched,
-                                'A climate command needs an item with ha_type "ac mode", "target temperature", "fan mode" or "swing mode" — a heater on a plain switch has none of those, so use control_device.')));
+                            return toolJson(nothingToCommand(matched,
+                                'A climate command needs an item with ha_type "ac mode", "target temperature", "fan mode" or "swing mode" — a heater on a plain switch has none of those, so use control_device.'));
                         }
 
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ success: true, results }));
+                        return toolJson({ success: true, results });
                     }
 
                     // get_alerts
@@ -1678,14 +1678,14 @@ module.exports = function(RED) {
                         low.sort((a, b) => a.battery - b.battery);
                         const hasAlert = sensors.some(s => s.wet) || offline.length > 0;
                         node.status({ fill: hasAlert ? 'red' : 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({ water_sensors: sensors, any_wet: sensors.some(s => s.wet), low_battery_devices: low, battery_threshold: threshold, offline_devices: offline }));
+                        return toolJson({ water_sensors: sensors, any_wet: sensors.some(s => s.wet), low_battery_devices: low, battery_threshold: threshold, offline_devices: offline });
                     }
 
                     // control_device
                     if (toolName === 'control_device') {
                         const result = await controlDevice(args, opts);
                         node.status({ fill: result.error ? 'red' : 'green', shape: 'dot', text: result.error ? 'error' : 'ready' });
-                        return toolOk(JSON.stringify(result));
+                        return toolJson(result);
                     }
 
                     // control_group — one command, fanned out to every commandable member by
@@ -1696,21 +1696,21 @@ module.exports = function(RED) {
                         const found = groupTools.resolveGroup(groups, args);
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(found.error));
+                            return toolJson(found.error);
                         }
                         if (args.value === undefined) {
-                            return toolOk(JSON.stringify({ error: 'Provide value' }));
+                            return toolJson({ error: 'Provide value' });
                         }
                         const refusal = groupTools.commandRefusal(found.group, groups);
                         if (refusal) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(refusal));
+                            return toolJson(refusal);
                         }
                         const send = node.groupCommanders[found.group.id];
                         const sent = send ? send(args.value, sender)
                                           : { queued: 0, skipped: found.group.commandMembers };
                         node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                        return toolOk(JSON.stringify({
+                        return toolJson({
                             ok        : true,
                             group_id  : found.group.id,
                             name      : found.group.name,
@@ -1725,7 +1725,7 @@ module.exports = function(RED) {
                                            ? ', members paced ' + found.group.ratelimit + ' ms apart'
                                            : '')
                                         + '. No per-member result is available; read the group again to see the effect.'
-                        }));
+                        });
                     }
 
                     // set_light / control_light
@@ -1733,7 +1733,7 @@ module.exports = function(RED) {
                         node.debug('set_light called, args=' + JSON.stringify(args));
 
                         if (!asksLightFor(args)) {
-                            return toolOk(JSON.stringify({ error: 'Say what to do: on, brightness, color_temp or color' }));
+                            return toolJson({ error: 'Say what to do: on, brightness, color_temp or color' });
                         }
 
                         // Use getAllStates() so search is consistent with what Claude sees
@@ -1743,7 +1743,7 @@ module.exports = function(RED) {
                         const found = resolveLights(allStates, args);
                         if (found.error) {
                             node.status({ fill: 'red', shape: 'dot', text: found.error.error === 'ambiguous_name' ? 'ambiguous' : 'error' });
-                            return toolOk(JSON.stringify(found.error));
+                            return toolJson(found.error);
                         }
                         const matched = found.matches;
 
@@ -1753,7 +1753,7 @@ module.exports = function(RED) {
                                 const labels = d.items.filter(i => i.label).map(i => i.label);
                                 return Object.assign(placed(d), labels.length ? { labels } : {});
                             });
-                            return toolOk(JSON.stringify({ error: 'No matching light found', available }));
+                            return toolJson({ error: 'No matching light found', available });
                         }
 
                         const out = { sent: [], offline: [], skipped: [], unconfirmed: [] };
@@ -1781,8 +1781,8 @@ module.exports = function(RED) {
 
                         if (!out.sent.length) {
                             node.status({ fill: 'red', shape: 'dot', text: 'error' });
-                            return toolOk(JSON.stringify(nothingToCommand(matched.map(m => m.device),
-                                'An on/off command needs an item that is a light: ha_type "light", or "switch" with device_class "light" — a switch with no device_class could be driving anything and is not written. Set the device class on the Thing, or use control_device to command the item directly.')));
+                            return toolJson(nothingToCommand(matched.map(m => m.device),
+                                'An on/off command needs an item that is a light: ha_type "light", or "switch" with device_class "light" — a switch with no device_class could be driving anything and is not written. Set the device class on the Thing, or use control_device to command the item directly.'));
                         }
 
                         const silent = () => awaited.filter(a => !a.commands.every(c => tookValue(a.thing.state[c.item_id], c.value)));
@@ -1801,7 +1801,7 @@ module.exports = function(RED) {
                         if (!out.unconfirmed.length) { delete out.unconfirmed; }
                         if (!out.offline.length) { delete out.offline; }
                         if (!out.skipped.length) { delete out.skipped; }
-                        return toolOk(JSON.stringify(out));
+                        return toolJson(out);
                     }
                     return undefined;
         }
@@ -1810,13 +1810,13 @@ module.exports = function(RED) {
                     // get_history
                     if (toolName === 'get_history') {
                         if (!historyDb) {
-                            return toolOk(JSON.stringify({ error: 'History is not enabled on this event handler' }));
+                            return toolJson({ error: 'History is not enabled on this event handler' });
                         }
                         let targetThing = null;
                         if (args.id) {
                             targetThing = RED.nodes.getNode(args.id);
                             if (!targetThing || targetThing.type !== 'hal2Thing') {
-                                return toolOk(JSON.stringify({ error: 'Thing not found: ' + args.id }));
+                                return toolJson({ error: 'Thing not found: ' + args.id });
                             }
                         } else if (args.name) {
                             // Resolve through getAllStates rather than walking the flow and taking
@@ -1824,22 +1824,22 @@ module.exports = function(RED) {
                             // and could never see a room. The state entry carries the id, which is
                             // what turns it back into the node.
                             const hit = resolveByName(getAllStates(), args);
-                            if (hit.error) { return toolOk(JSON.stringify(hit.error)); }
-                            if (!hit.devices.length) { return toolOk(JSON.stringify({ error: 'No thing matching: ' + args.name })); }
+                            if (hit.error) { return toolJson(hit.error); }
+                            if (!hit.devices.length) { return toolJson({ error: 'No thing matching: ' + args.name }); }
                             targetThing = RED.nodes.getNode(hit.devices[0].id);
-                            if (!targetThing) { return toolOk(JSON.stringify({ error: 'No thing matching: ' + args.name })); }
+                            if (!targetThing) { return toolJson({ error: 'No thing matching: ' + args.name }); }
                         } else {
-                            return toolOk(JSON.stringify({ error: 'Provide id or name' }));
+                            return toolJson({ error: 'Provide id or name' });
                         }
 
                         // itemFail returns the thing's items (shared thingItemsSummary helper), so a
                         // failed item lookup is self-describing — no full get_all_states dump needed.
-                        const itemFail = (msg) => toolOk(JSON.stringify({
+                        const itemFail = (msg) => toolJson({
                             error          : msg,
                             id       : targetThing.id,
                             name     : targetThing.name,
                             available_items: thingItemsSummary(targetThing)
-                        }));
+                        });
 
                         const ttItems = targetThing.thingType.items || [];
                         let itemId = args.item_id;
@@ -1902,7 +1902,7 @@ module.exports = function(RED) {
                         const toMs   = atMs ? null : (parseTimeArg(args.to)   ?? nowMs);
 
                         if ((fromMs !== null && isNaN(fromMs)) || (toMs !== null && isNaN(toMs)) || (atMs !== null && isNaN(atMs))) {
-                            return toolOk(JSON.stringify({ error: 'Invalid date/time value in from, to, or at' }));
+                            return toolJson({ error: 'Invalid date/time value in from, to, or at' });
                         }
 
                         // Optional server-side downsampling: aggregate numeric values into time buckets.
@@ -1910,7 +1910,7 @@ module.exports = function(RED) {
                         const bucketSeconds = (Number(args.bucket_seconds) > 0) ? Math.floor(Number(args.bucket_seconds)) : null;
                         const bucketMode = bucketSeconds ? 'seconds' : String(args.bucket || 'raw').toLowerCase();
                         if (['raw', 'minute', 'hour', 'day', 'seconds'].indexOf(bucketMode) === -1) {
-                            return toolOk(JSON.stringify({ error: 'Invalid bucket. Use "raw", "minute", "hour", "day", or bucket_seconds.' }));
+                            return toolJson({ error: 'Invalid bucket. Use "raw", "minute", "hour", "day", or bucket_seconds.' });
                         }
 
                         try {
@@ -1921,13 +1921,13 @@ module.exports = function(RED) {
 
                             if (atMs !== null) {
                                 const record = docs.length ? docs[docs.length - 1] : null;
-                                return toolOk(JSON.stringify({
+                                return toolJson({
                                     id  : targetThing.id,
                                     name: targetThing.name,
                                     item_id   : itemId,
                                     at        : new Date(atMs).toISOString(),
                                     record    : record ? { timestamp: msToIso(record.ts), state: record.state, cause: causeOf(record.origin) } : null
-                                }));
+                                });
                             }
 
                             // Bucketed aggregation (numeric items) — done server-side so the caller
@@ -1966,10 +1966,10 @@ module.exports = function(RED) {
                                 }
 
                                 if (numericTotal === 0) {
-                                    return toolOk(JSON.stringify({ error: 'Aggregation supports numeric items only — use bucket="raw" for non-numeric items.' }));
+                                    return toolJson({ error: 'Aggregation supports numeric items only — use bucket="raw" for non-numeric items.' });
                                 }
                                 if (buckets.size > 5000) {
-                                    return toolOk(JSON.stringify({ error: 'Too many buckets (' + buckets.size + '). Use a coarser bucket (hour/day) or a shorter range.' }));
+                                    return toolJson({ error: 'Too many buckets (' + buckets.size + '). Use a coarser bucket (hour/day) or a shorter range.' });
                                 }
 
                                 const f = Math.pow(10, numericPrecision);
@@ -1981,7 +1981,7 @@ module.exports = function(RED) {
                                     min  : round(b.min),
                                     max  : round(b.max)
                                 }));
-                                return toolOk(JSON.stringify({
+                                return toolJson({
                                     id     : targetThing.id,
                                     name   : targetThing.name,
                                     item_id      : itemId,
@@ -1991,13 +1991,13 @@ module.exports = function(RED) {
                                     numeric      : true,
                                     total_buckets: out.length,
                                     buckets      : out
-                                }));
+                                });
                             }
 
                             const offset = parseInt(args.offset) || 0;
                             const limit  = parseInt(args.limit)  || 500;
                             const page   = docs.slice(offset, offset + limit);
-                            return toolOk(JSON.stringify({
+                            return toolJson({
                                 id  : targetThing.id,
                                 name: targetThing.name,
                                 item_id   : itemId,
@@ -2007,16 +2007,16 @@ module.exports = function(RED) {
                                 offset,
                                 limit,
                                 data      : page.map(d => ({ timestamp: msToIso(d.ts), state: d.state, cause: causeOf(d.origin) }))
-                            }));
+                            });
                         } catch (e) {
-                            return toolOk(JSON.stringify({ error: 'History query failed: ' + e.message }));
+                            return toolJson({ error: 'History query failed: ' + e.message });
                         }
                     }
 
                     // analyze_patterns
                     if (toolName === 'analyze_patterns') {
                         if (!historyDb) {
-                            return toolOk(JSON.stringify({ error: 'History is not enabled on this event handler' }));
+                            return toolJson({ error: 'History is not enabled on this event handler' });
                         }
                         const days           = Math.max(1, Math.min(365, Number(args.days)            || 90));
                         const windowMinutes  = Math.max(5, Math.min(120, Number(args.window_minutes)  || 30));
@@ -2052,9 +2052,9 @@ module.exports = function(RED) {
                             const result = analyzePatterns(docs, thingNameMap, options);
                             result.lookback_days = days;
                             node.status({ fill: 'green', shape: 'dot', text: 'ready' });
-                            return toolOk(JSON.stringify(result));
+                            return toolJson(result);
                         } catch (e) {
-                            return toolOk(JSON.stringify({ error: 'Pattern analysis failed: ' + e.message }));
+                            return toolJson({ error: 'Pattern analysis failed: ' + e.message });
                         }
                     }
                     return undefined;
@@ -2130,7 +2130,7 @@ module.exports = function(RED) {
             const notConfigured = getNotConfiguredError(toolName);
             if (notConfigured) {
                 node.debug('tools/call: ' + toolName + ' not_configured at ' + (config.locationName || ''));
-                return toolOk(JSON.stringify(notConfigured));
+                return toolJson(notConfigured);
             }
 
             let r;
@@ -2157,7 +2157,7 @@ module.exports = function(RED) {
                         : toolOk(result);
                 } catch (e) {
                     node.status({ fill: 'red', shape: 'dot', text: 'timeout' });
-                    return toolOk(JSON.stringify({ error: e.message === 'timeout' ? 'Tool timed out: ' + toolName : e.message }));
+                    return toolJson({ error: e.message === 'timeout' ? 'Tool timed out: ' + toolName : e.message });
                 }
             }
 
@@ -2221,7 +2221,6 @@ module.exports = function(RED) {
 
                 const respond = result => res.status(200).json({ jsonrpc: '2.0', id, result });
                 const rpcErr  = (c, m)  => res.status(200).json({ jsonrpc: '2.0', id, error: { code: c, message: m } });
-                const toolOk  = text    => respond({ content: [{ type: 'text', text }] });
 
                 // ── initialize ────────────────────────────────────────────────
                 if (method === 'initialize') {
@@ -2263,7 +2262,9 @@ module.exports = function(RED) {
                         { gate: gate, validate: true, verified: claims });
                     node.status({ fill: out.ok ? 'green' : 'red', shape: 'dot', text: out.ok ? 'ready' : 'error' });
                     if (out.ok && out.content) return respond({ content: out.content });
-                    if (out.ok)                return toolOk(out.text);
+                    // A refusal ("Device not found") is an answer the model can act on, and an error to
+                    // whoever counts or logs the calls.
+                    if (out.ok) return respond(Object.assign({ content: [{ type: 'text', text: out.text }] }, out.isError ? { isError: true } : {}));
                     // Tool-level failures (permission denied, bad args, unknown tool) are surfaced as
                     // an isError tool result so the message reaches the model. A JSON-RPC error here
                     // gets swallowed by MCP clients into a generic "tool execution failed".
